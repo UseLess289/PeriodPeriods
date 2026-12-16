@@ -2,13 +2,7 @@ import { expect, test, type Locator } from '@playwright/test'
 import { recordStart } from './record-start'
 
 async function submitPeriod(dialog: Locator) {
-  const next = dialog.getByRole('button', { name: 'Suivant', exact: true })
-  if (await next.isVisible()) {
-    await next.click()
-    await dialog.getByRole('button', { name: 'Valider', exact: true }).click()
-  } else {
-    await dialog.getByRole('button', { name: 'Enregistrer', exact: true }).click()
-  }
+  await dialog.getByRole('button', { name: 'Enregistrer', exact: true }).click()
 }
 
 test('corrects by identity, rejects a collision and only deletes after dated confirmation', async ({ page }) => {
@@ -50,28 +44,29 @@ test('corrects by identity, rejects a collision and only deletes after dated con
   await expect(page.getByRole('heading', { name: 'Prochain début estimé' })).toBeVisible()
 
   const original = page.getByRole('button', {
-    name: 'Modifier la période du 12 mars 2025 (débutée le 12 mars 2025)',
+    name: '12 mars 2025, règles débutées le 12 mars 2025',
   })
-  await original.click()
   const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('Début des règles').fill('2025-02-26')
+  await original.click()
+  await dialog.getByRole('button', { name: /Modifier ces règles/ }).click()
+  await dialog.getByLabel('Premier jour').fill('2025-02-26')
   await submitPeriod(dialog)
-  await expect(dialog.getByRole('alert')).toContainText(/déjà enregistré/)
-  const back = dialog.getByRole('button', { name: 'Retour à la période' })
-  if (await back.isVisible()) await back.click()
-  await expect(dialog.getByLabel('Début des règles')).toHaveValue('2025-02-26')
+  await expect(dialog.getByRole('alert')).toContainText(/chevauchent les règles débutées le 26 février 2025/)
+  await expect(dialog.getByLabel('Premier jour')).toHaveValue('2025-02-26')
   await dialog.getByRole('button', { name: 'Annuler', exact: true }).click()
   await expect(original).toBeFocused()
 
   await original.click()
-  await dialog.getByLabel('Début des règles').fill('2025-03-14')
+  await dialog.getByRole('button', { name: /Modifier ces règles/ }).click()
+  await dialog.getByLabel('Premier jour').fill('2025-03-14')
   await submitPeriod(dialog)
   await expect(dialog).toBeHidden()
   await expect(original).toHaveCount(0)
   const corrected = page.getByRole('button', {
-    name: 'Modifier la période du 14 mars 2025 (débutée le 14 mars 2025)',
+    name: '14 mars 2025, règles débutées le 14 mars 2025',
   })
   await corrected.click()
+  await dialog.getByRole('button', { name: /Modifier ces règles/ }).click()
   await dialog.getByRole('button', { name: 'Supprimer cette période' }).click()
   await expect(dialog).toContainText('14 mars 2025')
   await expect(dialog.getByRole('button', { name: 'Garder la période' })).toBeFocused()
@@ -91,13 +86,18 @@ test('corrects by identity, rejects a collision and only deletes after dated con
   }
   const moved = await exportBackup()
   expect(moved.periods).toHaveLength(4)
+  expect(moved.days).toEqual([{ date: '2025-03-13', flowIntensity: 3 }])
+  const { dailyLogs, ...originalFields } = fixture.periods[0] as Record<string, unknown>
+  expect(dailyLogs).toBeTruthy()
   expect(moved.periods.find(({ id }: { id: string }) => id === 'audit-original')).toMatchObject({
-    ...fixture.periods[0],
+    ...originalFields,
     startDate: '2025-03-14',
+    durationDays: 3,
     updatedAt: '2025-03-20T12:00:00.000Z',
   })
   await page.getByRole('button', { name: 'Accueil' }).click()
   await corrected.click()
+  await dialog.getByRole('button', { name: /Modifier ces règles/ }).click()
   await dialog.getByRole('button', { name: 'Supprimer cette période' }).click()
   await dialog.getByRole('button', { name: 'Confirmer la suppression' }).click()
   await expect(dialog).toBeHidden()
@@ -106,11 +106,9 @@ test('corrects by identity, rejects a collision and only deletes after dated con
   await page.getByRole('button', { name: 'Statistiques' }).click()
   await expect(page.getByRole('group', { name: /2 intervalles observés/ })).toBeVisible()
   await page.getByRole('button', { name: 'Réglages' }).click()
-  expect((await exportBackup()).periods.map(({ id }: { id: string }) => id)).toEqual([
-    '2025-01-01',
-    '2025-01-29',
-    '2025-02-26',
-  ])
+  const afterDeletion = await exportBackup()
+  expect(afterDeletion.periods.map(({ id }: { id: string }) => id)).toEqual(['2025-01-01', '2025-01-29', '2025-02-26'])
+  expect(afterDeletion.days).toEqual(moved.days)
 })
 
 test('legacy Calendar link opens Statistics and back/forward retains the correct destinations', async ({ page }) => {
@@ -148,11 +146,10 @@ test('midnight and resume update Add, validation, today and a passed forecast wi
   await expect(page.locator('time[aria-current="date"]')).toHaveAttribute('datetime', '2025-04-01')
   await page.getByRole('button', { name: 'Ajouter un événement' }).click()
   const dialog = page.getByRole('dialog')
-  await expect(dialog.getByLabel('Début des règles')).toHaveValue('2025-04-01')
-  await dialog.getByLabel('Début des règles').fill('2025-04-02')
-  const next = dialog.getByRole('button', { name: 'Suivant', exact: true })
-  if (await next.isVisible()) await next.click()
-  else await dialog.getByRole('button', { name: 'Enregistrer', exact: true }).click()
+  await expect(dialog.getByLabel('Jour', { exact: true })).toHaveValue('2025-04-01')
+  await dialog.getByRole('button', { name: /Modifier ces règles/ }).click()
+  await dialog.getByLabel('Premier jour').fill('2025-04-02')
+  await submitPeriod(dialog)
   await expect(dialog.getByRole('alert')).toContainText('ne dépasse pas aujourd’hui')
   await dialog.getByRole('button', { name: 'Annuler', exact: true }).click()
   await page.evaluate(() => {
@@ -167,8 +164,8 @@ test('midnight and resume update Add, validation, today and a passed forecast wi
   await expect(page.getByText('Estimation passée', { exact: true })).toBeVisible()
   await expect(page.locator('time[aria-current="date"]')).toHaveAttribute('datetime', '2025-04-29')
   await page.getByRole('button', { name: 'Ajouter un événement' }).click()
-  await expect(dialog.getByLabel('Début des règles')).toHaveValue('2025-04-29')
-  await expect(dialog.getByLabel('Début des règles')).toHaveAttribute('max', '2025-04-29')
+  await expect(dialog.getByLabel('Jour', { exact: true })).toHaveValue('2025-04-29')
+  await expect(dialog.getByLabel('Jour', { exact: true })).toHaveAttribute('max', '2025-04-29')
 })
 
 test.describe('local date outside UTC', () => {
@@ -182,8 +179,8 @@ test.describe('local date outside UTC', () => {
     await page.clock.fastForward(6 * 60 * 1000)
     await expect(page.getByRole('heading', { name: 'Avril 2025' })).toBeVisible()
     await page.getByRole('button', { name: 'Ajouter un événement' }).click()
-    await expect(page.getByLabel('Début des règles')).toHaveValue('2025-04-01')
-    await expect(page.getByLabel('Début des règles')).toHaveAttribute('max', '2025-04-01')
+    await expect(page.getByLabel('Jour', { exact: true })).toHaveValue('2025-04-01')
+    await expect(page.getByLabel('Jour', { exact: true })).toHaveAttribute('max', '2025-04-01')
   })
 })
 
@@ -192,10 +189,6 @@ test('highlights actual observations, not unlogged duration days or future logs,
 }) => {
   await page.clock.setFixedTime(new Date('2025-03-20T12:00:00Z'))
   await page.goto('/')
-  await page.getByRole('button', { name: 'Ajouter un événement' }).click()
-  const dialog = page.getByRole('dialog')
-  await expect(dialog.getByText(/5 jours est une hypothèse/)).toBeVisible()
-  await dialog.getByRole('button', { name: 'Annuler', exact: true }).click()
   await page.getByRole('button', { name: 'Réglages' }).click()
   const timestamp = '2025-03-01T12:00:00.000Z'
   await page.getByLabel('Fichier de sauvegarde JSON').setInputFiles({
@@ -224,14 +217,14 @@ test('highlights actual observations, not unlogged duration days or future logs,
   await page.getByRole('button', { name: 'Accueil' }).click()
   for (const day of [3, 9, 13, 20]) {
     await expect(
-      page.getByRole('button', { name: new RegExp(`Modifier la période du ${day} mars`) }),
+      page.getByRole('button', { name: new RegExp(`^${day} mars 2025, règles`) }),
     ).toHaveAccessibleDescription(/durée indicative, sans observation/)
   }
-  const observed = page.getByRole('button', { name: /Modifier la période du 19 mars/ })
-  await expect(observed).toHaveAccessibleDescription(/Observation quotidienne saisie/)
-  const futureDurationGuide = page.getByRole('button', { name: /Modifier la période du 21 mars/ })
+  const observed = page.getByRole('button', { name: /^19 mars 2025, règles/ })
+  await expect(observed).toHaveAccessibleDescription(/Symptômes ou flux notés/)
+  const futureDurationGuide = page.getByRole('button', { name: /^21 mars 2025, règles/ })
   await expect(futureDurationGuide).toHaveAccessibleDescription(/durée indicative, sans observation/)
-  await expect(futureDurationGuide).not.toHaveAccessibleDescription(/Observation quotidienne saisie/)
+  await expect(futureDurationGuide).not.toHaveAccessibleDescription(/Symptômes ou flux notés/)
   await expect(page.locator('.has-duration-guide')).not.toHaveCount(0)
   await expect(page.locator('.is-ovulation-peak, .phase-possible-ovulatory')).toHaveCount(0)
   await expect(page.getByRole('list', { name: 'Phases estimées du cycle' })).not.toContainText(/ovulation/i)
@@ -297,7 +290,11 @@ test('restores and re-exports a huge duration while keeping Home and Statistics 
   const stream = await (await pending).createReadStream()
   const chunks = []
   for await (const chunk of stream) chunks.push(chunk)
-  expect(JSON.parse(Buffer.concat(chunks).toString()).periods.at(-1)).toEqual(giant)
+  const exported = JSON.parse(Buffer.concat(chunks).toString())
+  const { dailyLogs, ...giantPeriod } = giant
+  expect(dailyLogs).toHaveLength(2)
+  expect(exported.periods.at(-1)).toEqual(giantPeriod)
+  expect(exported.days).toEqual([{ date: '2025-02-18', flowIntensity: 2 }])
 })
 
 test('a newer CSV wins over a delayed backup and oversized Flo files are never read', async ({ page }) => {

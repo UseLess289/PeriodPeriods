@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
 import { DuplicatePeriodStartError, type PeriodDataStore } from '../../data/period-data-store'
 import { parsePeriodBackup } from '../../data/period-backup'
-import type { PeriodBackupV2 } from '../../data/period-backup'
+import type { PeriodBackupV3 } from '../../data/period-backup'
 import type { PeriodCsvPreview } from '../../data/period-data-store'
 import { formatCivilDate } from '../shared/format-civil-date'
 
@@ -15,7 +15,7 @@ type BackupSettingsViewProps = {
   locale?: 'fr' | 'en'
 }
 
-function getDateSummary(periods: PeriodBackupV2['periods'] | PeriodCsvPreview['periods'], locale: 'fr' | 'en') {
+function getDateSummary(periods: PeriodBackupV3['periods'] | PeriodCsvPreview['periods'], locale: 'fr' | 'en') {
   if (periods.length === 0) return null
   let first = periods[0].startDate
   let last = first
@@ -28,7 +28,7 @@ function getDateSummary(periods: PeriodBackupV2['periods'] | PeriodCsvPreview['p
     : `${formatCivilDate(first, locale)}${locale === 'en' ? ' to ' : ' au '}${formatCivilDate(last, locale)}`
 }
 
-type BackupSelection = { name: string; review?: { contents: string; preview: PeriodBackupV2 } }
+type BackupSelection = { name: string; review?: { contents: string; preview: PeriodBackupV3 } }
 type FileSelection = { name: string; review?: { contents: string; preview: PeriodCsvPreview; format: 'csv' | 'flo' } }
 
 export function BackupSettingsView({ store, onImported, onBackupExported, locale = 'fr' }: BackupSettingsViewProps) {
@@ -106,8 +106,8 @@ export function BackupSettingsView({ store, onImported, onBackupExported, locale
       if (selectionToken.current !== token) return
       setImportError(
         text(
-          'Ce fichier ne correspond pas à une sauvegarde JSON v1 ou v2 valide. Choisis une autre sauvegarde.',
-          'This is not a valid JSON v1 or v2 backup. Choose another file.',
+          'Ce fichier ne correspond pas à une sauvegarde JSON v1, v2 ou v3 valide. Choisis une autre sauvegarde.',
+          'This is not a valid JSON v1, v2, or v3 backup. Choose another file.',
         ),
       )
     } finally {
@@ -343,8 +343,8 @@ export function BackupSettingsView({ store, onImported, onBackupExported, locale
         <h2 id="backup-settings-title">{text('Sauvegarde locale', 'Local backup')}</h2>
         <p>
           {text(
-            'Exporte une sauvegarde JSON v2 ou importe une v1/v2. Elle contient les périodes et le premier jour de la semaine; la langue, le thème et les rappels restent sur cet appareil. Aucun compte ni synchronisation n’est utilisé.',
-            'Export a JSON v2 backup or import v1/v2. It contains period data and the first day of the week; language, appearance, and reminder preferences stay on this device. No account or synchronization is used.',
+            'Exporte une sauvegarde JSON v3 ou importe une v1, v2 ou v3. Elle contient les périodes, les symptômes et le premier jour de la semaine; la langue, le thème et les rappels restent sur cet appareil. Aucun compte ni synchronisation n’est utilisé.',
+            'Export a JSON v3 backup or import v1, v2, or v3. It contains periods, symptoms, and the first day of the week; language, appearance, and reminder preferences stay on this device. No account or synchronization is used.',
           )}
         </p>
       </div>
@@ -380,8 +380,8 @@ export function BackupSettingsView({ store, onImported, onBackupExported, locale
         <h3 id="backup-import-title">{text('Importer', 'Import')}</h3>
         <p>
           {text(
-            'Choisis une sauvegarde v1 ou v2 pour en vérifier le contenu avant le remplacement.',
-            'Choose a v1 or v2 backup to review its contents before replacing data.',
+            'Choisis une sauvegarde v1, v2 ou v3 pour en vérifier le contenu avant le remplacement.',
+            'Choose a v1, v2, or v3 backup to review its contents before replacing data.',
           )}
         </p>
         <p className="file-picker-label">{text('Fichier de sauvegarde JSON', 'JSON backup file')}</p>
@@ -451,6 +451,10 @@ export function BackupSettingsView({ store, onImported, onBackupExported, locale
                 <dt>{text('Dates de début', 'Start dates')}</dt>
                 <dd>{preview.periods.length}</dd>
               </div>
+              <div>
+                <dt>{text('Jours avec symptômes ou flux', 'Days with symptoms or flow')}</dt>
+                <dd>{preview.days.length}</dd>
+              </div>
               {dateSummary && (
                 <div>
                   <dt>{text('Dates couvertes', 'Dates covered')}</dt>
@@ -464,8 +468,8 @@ export function BackupSettingsView({ store, onImported, onBackupExported, locale
             </dl>
             <p className="backup-replacement-warning">
               {text(
-                'Confirmer remplacera les dates et réglages actuellement enregistrés sur cet appareil. Cette action ne peut pas être annulée.',
-                'Confirming replaces dates and settings on this device. This cannot be undone.',
+                'Confirmer remplacera les dates, symptômes et réglages actuellement enregistrés sur cet appareil. Cette action ne peut pas être annulée.',
+                'Confirming replaces dates, symptoms, and settings on this device. This cannot be undone.',
               )}
             </p>
             <div className="backup-confirmation-actions">

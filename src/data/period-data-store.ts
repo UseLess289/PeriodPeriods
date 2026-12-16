@@ -4,9 +4,12 @@ import {
   copyValidatedAppSettings,
   DAILY_INTENSITIES,
   DEFAULT_SETTINGS,
+  hasDailyObservation,
   normalizePeriod,
 } from '../domain/periods'
 import type { AppSettings, NewPeriod, Period, PeriodChanges } from '../domain/periods'
+import { convertLegacyDays, copyValidatedDayLog } from '../domain/days'
+import type { DayLog, LegacyPeriodDay } from '../domain/days'
 import { parsePeriodBackup, serializePeriodBackup } from './period-backup'
 import { parsePeriodCsv } from './period-csv'
 import { parseFloExport } from './flo-import'
@@ -20,8 +23,11 @@ interface SettingsRow {
   value: AppSettings
 }
 
+type LegacyPeriod = Period & { dailyLogs?: LegacyPeriodDay[] }
+
 class PeriodDatabase extends Dexie {
   periods!: Table<Period, string>
+  days!: Table<DayLog, string>
   settings!: Table<SettingsRow, string>
 
   constructor(name: string) {
@@ -45,7 +51,7 @@ class PeriodDatabase extends Dexie {
       .stores({ periods: 'id,&startDate', settings: 'key' })
       .upgrade((transaction) =>
         transaction
-          .table<Period>('periods')
+          .table<LegacyPeriod>('periods')
           .toCollection()
           .modify((period) => {
             period.dailyLogs?.forEach((entry) => {
@@ -56,6 +62,15 @@ class PeriodDatabase extends Dexie {
             })
           }),
       )
+    this.version(4)
+      .stores({ periods: 'id,&startDate', days: 'date', settings: 'key' })
+      .upgrade(async (transaction) => {
+        const periods = transaction.table<LegacyPeriod>('periods')
+        await transaction.table<DayLog>('days').bulkPut(convertLegacyDays(await periods.toArray()))
+        await periods.toCollection().modify((period) => {
+          delete period.dailyLogs
+        })
+      })
   }
 }
 
@@ -70,6 +85,9 @@ export interface PeriodDataStore {
   deletePeriod(id: string): Promise<boolean>
   getPeriod(id: string): Promise<Period | undefined>
   getPeriods(): Promise<Period[]>
+  getDayLogs(): Promise<DayLog[]>
+  /** Replaces everything logged for that date; a log without observations clears it. */
+  saveDayLog(log: DayLog): Promise<DayLog>
   getSettings(): Promise<AppSettings>
   saveSettings(settings: AppSettings): Promise<AppSettings>
   exportBackup(): Promise<string>
@@ -102,6 +120,10 @@ function isConstraintError(error: unknown): boolean {
 
 function readPeriods(database: PeriodDatabase): Promise<Period[]> {
   return database.periods.orderBy('startDate').toArray()
+}
+
+function readDayLogs(database: PeriodDatabase): Promise<DayLog[]> {
+  return database.days.orderBy('date').toArray()
 }
 
 async function readSettings(database: PeriodDatabase): Promise<AppSettings> {
@@ -180,6 +202,17 @@ export function createPeriodDataStore(databaseName = 'PeriodPeriods'): PeriodDat
       return readPeriods(database)
     },
 
+    getDayLogs() {
+      return readDayLogs(database)
+    },
+
+    async saveDayLog(log) {
+      const value = copyValidatedDayLog(log)
+      if (hasDailyObservation(value)) await database.days.put(value)
+      else await database.days.delete(value.date)
+      return value
+    },
+
     getSettings() {
       return readSettings(database)
     },
@@ -191,17 +224,22 @@ export function createPeriodDataStore(databaseName = 'PeriodPeriods'): PeriodDat
     },
 
     exportBackup() {
-      return database.transaction('r', database.periods, database.settings, async () => {
-        const [periods, settings] = await Promise.all([readPeriods(database), readSettings(database)])
-        return serializePeriodBackup(periods, settings)
+      return database.transaction('r', database.periods, database.days, database.settings, async () => {
+        const [periods, days, settings] = await Promise.all([
+          readPeriods(database),
+          readDayLogs(database),
+          readSettings(database),
+        ])
+        return serializePeriodBackup(periods, days, settings)
       })
     },
 
     async importBackup(json) {
       const backup = parsePeriodBackup(json)
 
-      await database.transaction('rw', database.periods, database.settings, async () => {
+      await database.transaction('rw', database.periods, database.days, database.settings, async () => {
         await database.periods.clear()
+        await database.days.clear()
         if (backup.periods.length > 0) {
           await database.periods.bulkAdd(
             backup.periods.map(({ id, createdAt, updatedAt, ...fields }) => ({
@@ -212,6 +250,7 @@ export function createPeriodDataStore(databaseName = 'PeriodPeriods'): PeriodDat
             })),
           )
         }
+        await database.days.bulkAdd(backup.days)
         await database.settings.put({ key: 'app', value: backup.settings })
       })
     },
@@ -248,8 +287,10 @@ export function createPeriodDataStore(databaseName = 'PeriodPeriods'): PeriodDat
           const current = await database.periods.get(id)
           if (!current) throw new PeriodNotFoundError(id)
 
+          const recordsEnd = changes.endDate !== undefined || changes.durationDays !== undefined
           const fields = normalizePeriod({
             ...current,
+            ...(recordsEnd ? { durationIsDefault: undefined } : {}),
             ...changes,
             ...(changes.endDate === undefined ? {} : { durationDays: undefined }),
           })

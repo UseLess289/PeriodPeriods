@@ -1,13 +1,14 @@
 import { useState } from 'react'
 import {
+  FLOW_INTENSITIES,
   daysBetweenCivilDates,
   getPeriodDuration,
   type CivilDate,
   type DailyIntensity,
   type Intensity,
   type Period,
-  type PeriodDay,
 } from '../../domain/periods'
+import type { DayLog } from '../../domain/days'
 import { getCycleHistory } from '../../domain/history/get-cycle-history'
 import { formatCivilDate, type Locale } from '../shared/format-civil-date'
 import { PageControls } from '../shared/PageControls'
@@ -17,6 +18,7 @@ const intervalsPerPage = 36
 
 type StatsViewProps = {
   readonly periods: Period[]
+  readonly dayLogs: readonly DayLog[]
   readonly today: CivilDate
   readonly locale?: Locale
 }
@@ -37,8 +39,6 @@ const metricLabels: Record<DailyIntensity, { fr: string; en: string }> = {
 }
 const metricOrder = ['flowIntensity', 'crampsIntensity', 'headacheIntensity', 'fatigueIntensity'] as const
 
-const flowLevels = { light: 1, medium: 2, heavy: 3 } as const satisfies Record<NonNullable<Period['flow']>, Intensity>
-
 function median(values: readonly number[]): number {
   const sorted = [...values].sort((left, right) => left - right)
   const middle = Math.floor(sorted.length / 2)
@@ -58,14 +58,12 @@ function getDomain(values: readonly number[]) {
   return { lower, middle: lower + (upper - lower) / 2, upper }
 }
 
-function getObservation(entry: PeriodDay | undefined, metric: DailyIntensity): CellValue {
-  if (!entry) return { kind: 'not-logged' }
-
+function getObservation(entry: DayLog, metric: DailyIntensity): CellValue {
   const value = entry[metric]
   if (value !== undefined) return { kind: 'intensity', value }
 
   if (metric === 'flowIntensity' && entry.flow) {
-    return { kind: 'intensity', value: flowLevels[entry.flow] }
+    return { kind: 'intensity', value: FLOW_INTENSITIES[entry.flow] }
   }
   if (metric === 'headacheIntensity' && entry.headache !== undefined) {
     return entry.headache ? { kind: 'legacy-present' } : { kind: 'legacy-absent' }
@@ -81,7 +79,7 @@ function cellDescription(value: CellValue, locale: Locale): string {
   }
   if (value.kind === 'legacy-present') return text('Présent, ancien suivi', 'Present, previous tracking')
   if (value.kind === 'legacy-absent') return text('Absent, ancien suivi', 'Absent, previous tracking')
-  if (value.kind === 'outside') return text('Hors durée enregistrée', 'Outside recorded duration')
+  if (value.kind === 'outside') return text('Hors de ce cycle', 'Outside this cycle')
   if (value.kind === 'future') return text('Date à venir, non comptée', 'Future date, not counted')
   return text('Non renseigné', 'Not logged')
 }
@@ -95,7 +93,7 @@ function cellMark(value: CellValue): string {
   return '—'
 }
 
-export function StatsView({ periods, today, locale = 'fr' }: StatsViewProps) {
+export function StatsView({ periods, dayLogs, today, locale = 'fr' }: StatsViewProps) {
   const text = (fr: string, en: string) => (locale === 'en' ? en : fr)
   const history = getCycleHistory(periods, today)
   const [showAllIntervals, setShowAllIntervals] = useState(false)
@@ -114,22 +112,26 @@ export function StatsView({ periods, today, locale = 'fr' }: StatsViewProps) {
     .sort((left, right) => right.startDate.localeCompare(left.startDate))
     .slice(0, 6)
   const laterLoggedDays = new Set<number>()
-  const periodRows = latestPeriods.map((period) => {
+  const periodRows = latestPeriods.map((period, index) => {
     const duration = getPeriodDuration(period)
     const elapsedDays = daysBetweenCivilDates(period.startDate, today) + 1
+    const next = latestPeriods[index - 1]
+    // A cycle runs until the day before the next start; the current one is still open.
+    const cycleDays = next ? daysBetweenCivilDates(period.startDate, next.startDate) : Math.max(elapsedDays, duration)
     const observations = new Map<number, CellValue>()
-    for (const entry of period.dailyLogs ?? []) {
-      if (entry.day > duration || entry.day > elapsedDays) continue
-      const observation = getObservation(entry, metric)
+    for (const log of dayLogs) {
+      if (log.date < period.startDate || log.date > today || (next && log.date >= next.startDate)) continue
+      const observation = getObservation(log, metric)
       if (observation.kind === 'not-logged') continue
-      observations.set(entry.day, observation)
-      if (entry.day > daysPerPage) laterLoggedDays.add(entry.day)
+      const day = daysBetweenCivilDates(period.startDate, log.date) + 1
+      observations.set(day, observation)
+      if (day > daysPerPage) laterLoggedDays.add(day)
     }
-    return { period, duration, elapsedDays, observations }
+    return { period, duration, elapsedDays, cycleDays, observations }
   })
   const loggedCount = periodRows.reduce((sum, { observations }) => sum + observations.size, 0)
-  const longestDuration = Math.max(0, ...periodRows.map(({ duration }) => duration))
-  const firstPage = Array.from({ length: Math.min(daysPerPage, longestDuration) }, (_, index) => index + 1)
+  const longestCycle = Math.max(0, ...periodRows.map(({ cycleDays }) => cycleDays))
+  const firstPage = Array.from({ length: Math.min(daysPerPage, longestCycle) }, (_, index) => index + 1)
   const laterDays = [...laterLoggedDays].sort((left, right) => left - right)
   const dayPageCount = 1 + Math.ceil(laterDays.length / daysPerPage)
   const currentDayPage = Math.min(dayPage, dayPageCount - 1)
@@ -263,8 +265,8 @@ export function StatsView({ periods, today, locale = 'fr' }: StatsViewProps) {
 
         <p className="stats-description">
           {text(
-            'Compare les mêmes jours sur tes 6 dernières périodes. Une case vide signifie « non renseigné », pas « aucun symptôme ».',
-            'Compare the same days across your 6 latest periods. A blank cell means “not logged”, not “no symptoms”.',
+            'Compare les mêmes jours de tes 6 derniers cycles, règles comprises. Une case vide signifie « non renseigné », pas « aucun symptôme ».',
+            'Compare the same days across your 6 latest cycles, including periods. A blank cell means “not logged”, not “no symptoms”.',
           )}
         </p>
 
@@ -291,8 +293,8 @@ export function StatsView({ periods, today, locale = 'fr' }: StatsViewProps) {
             {loggedCount === 0 && (
               <p className="stats-empty stats-symptom-empty">
                 {text(
-                  'Aucune observation notée pour cet indicateur. Tu peux compléter une période depuis Accueil.',
-                  'Nothing logged for this measure yet. You can add observations from Home.',
+                  'Aucune observation notée pour cet indicateur. Tu peux noter des symptômes depuis Accueil.',
+                  'Nothing logged for this measure yet. You can log symptoms from Home.',
                 )}
               </p>
             )}
@@ -305,13 +307,13 @@ export function StatsView({ periods, today, locale = 'fr' }: StatsViewProps) {
               <table className="symptom-table">
                 <caption className="visually-hidden">
                   {text(
-                    `${metricLabels[metric].fr} par jour pour les six dernières périodes enregistrées`,
-                    `${metricLabels[metric].en} by day for the six latest recorded periods`,
+                    `${metricLabels[metric].fr} par jour pour les six derniers cycles enregistrés`,
+                    `${metricLabels[metric].en} by day for the six latest recorded cycles`,
                   )}
                 </caption>
                 <thead>
                   <tr>
-                    <th scope="col">{text('Période', 'Period')}</th>
+                    <th scope="col">{text('Début du cycle', 'Cycle start')}</th>
                     {visibleDays.map((day) => (
                       <th scope="col" key={day}>
                         {text(`J${day}`, `D${day}`)}
@@ -320,19 +322,20 @@ export function StatsView({ periods, today, locale = 'fr' }: StatsViewProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {periodRows.map(({ period, duration, elapsedDays, observations }) => {
+                  {periodRows.map(({ period, duration, elapsedDays, cycleDays, observations }) => {
                     return (
                       <tr key={period.startDate}>
                         <th scope="row">
                           <time dateTime={period.startDate}>{formatCivilDate(period.startDate, locale)}</time>
                           <small className="stats-row-duration">
+                            {text('règles : ', 'period: ')}
                             {numberFormat.format(duration)}{' '}
                             {duration === 1 ? text('jour', 'day') : text('jours', 'days')}
                           </small>
                         </th>
                         {visibleDays.map((day) => {
                           const value: CellValue =
-                            day > duration
+                            day > cycleDays
                               ? { kind: 'outside' }
                               : day > elapsedDays
                                 ? { kind: 'future' }
@@ -340,7 +343,7 @@ export function StatsView({ periods, today, locale = 'fr' }: StatsViewProps) {
                           return (
                             <td
                               key={day}
-                              className={`symptom-cell symptom-cell-${value.kind}${value.kind === 'intensity' ? ` symptom-level-${value.value}` : ''}`}
+                              className={`symptom-cell${day <= duration && day <= cycleDays ? ' is-period-day' : ''} symptom-cell-${value.kind}${value.kind === 'intensity' ? ` symptom-level-${value.value}` : ''}`}
                               aria-label={`${text(`Jour ${day}`, `Day ${day}`)} : ${cellDescription(value, locale)}`}
                             >
                               <span aria-hidden="true">{cellMark(value)}</span>
@@ -389,7 +392,11 @@ export function StatsView({ periods, today, locale = 'fr' }: StatsViewProps) {
               </li>
               <li>
                 <span aria-hidden="true">·</span>
-                {text('hors durée', 'outside duration')}
+                {text('hors cycle', 'outside cycle')}
+              </li>
+              <li>
+                <span className="symptom-legend-period" aria-hidden="true" />
+                {text('jours de règles', 'period days')}
               </li>
               <li>
                 <span aria-hidden="true">…</span>
@@ -398,13 +405,13 @@ export function StatsView({ periods, today, locale = 'fr' }: StatsViewProps) {
             </ul>
             <p className="stats-duration-note">
               {text(
-                'La durée indiquée peut être celle par défaut (5 jours). Seules les valeurs saisies pour aujourd’hui ou des dates passées sont comptées.',
-                'The length shown may be the 5-day default. Only values logged for today or earlier are counted.',
+                'La durée des règles peut être supposée (5 jours) si la fin n’a pas été notée. Seules les valeurs saisies pour aujourd’hui ou des dates passées sont comptées.',
+                'The period length may be assumed (5 days) when no last day was logged. Only values logged for today or earlier are counted.',
               )}
-              {longestDuration > daysPerPage &&
+              {longestCycle > daysPerPage &&
                 ` ${text(
-                  'Le tableau montre les 31 premiers jours puis les jours renseignés pour cet indicateur. La durée complète figure à côté du début.',
-                  'The table shows the first 31 days, then any later days logged for this measure. The full length appears next to the start.',
+                  'Le tableau montre les 31 premiers jours puis les jours renseignés pour cet indicateur.',
+                  'The table shows the first 31 days, then any later days logged for this measure.',
                 )}`}
             </p>
           </>

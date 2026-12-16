@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 
-import { recordStart } from './record-start'
+import { openPeriodForm, recordStart } from './record-start'
 
 function validBackup(startDates: string[], firstDayOfWeek: 0 | 1 = 1) {
   return {
@@ -124,7 +124,7 @@ test('navigue avec la barre du bas et restaure l’historique', async ({ page })
 
   await page.getByRole('button', { name: 'Accueil' }).click()
   await page.getByRole('button', { name: 'Ajouter un événement' }).click()
-  await swipeFrom(page, '#event-start', 300, 140)
+  await swipeFrom(page, '#event-day', 300, 140)
   await expect(page.getByRole('dialog')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('heading', { name: 'Suivi des règles et du cycle' })).toBeVisible()
@@ -216,29 +216,35 @@ test('le bouton Ajouter ouvre la saisie, qui accepte une date passée et gère l
   await add.focus()
   await page.keyboard.press('Enter')
   const dialog = page.getByRole('dialog')
-  const start = dialog.getByLabel('Début des règles')
+  await expect(dialog.getByRole('heading', { name: 'Que veux-tu noter ?' })).toBeFocused()
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([])
+  const begin = dialog.getByRole('button', { name: 'Mes règles ont commencé ce jour' })
+  await dialog.getByLabel('Jour', { exact: true }).fill('2025-03-21')
+  await expect(begin).toHaveCount(0)
+  await expect(dialog.getByText('Choisis une date qui ne dépasse pas aujourd’hui.')).toBeVisible()
+  await dialog.getByLabel('Jour', { exact: true }).fill('2025-03-20')
+  await begin.press('Enter')
+
+  const start = dialog.getByLabel('Premier jour')
   const cancel = dialog.getByRole('button', { name: 'Annuler' })
-  const next = dialog.getByRole('button', { name: 'Suivant' })
-  await expect(dialog.getByRole('heading', { name: 'Enregistrer une période' })).toBeFocused()
-  await expect(next).toBeInViewport()
+  const save = dialog.getByRole('button', { name: 'Enregistrer' })
+  await expect(dialog.getByRole('heading', { name: 'Noter des règles' })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(cancel).toBeFocused()
   await page.keyboard.press('Shift+Tab')
-  await expect(next).toBeFocused()
+  await expect(save).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(cancel).toBeFocused()
   await expect(start).toHaveValue('2025-03-20')
   await start.fill('')
-  await next.click()
-  await expect(dialog.getByRole('alert')).toHaveText('Indique une date de début.')
+  await save.click()
+  await expect(dialog.getByRole('alert')).toHaveText('Indique le premier jour.')
   await expect(start).toHaveAttribute('aria-invalid', 'true')
   await expect(start).toBeFocused()
   await start.fill('2025-03-21')
   await expect(dialog.getByRole('alert')).toHaveText('')
-  expect(await start.evaluate((input: HTMLInputElement) => input.validity.rangeOverflow)).toBe(true)
-  await next.click()
+  await save.click()
   await expect(dialog.getByRole('alert')).toHaveText('Choisis une date qui ne dépasse pas aujourd’hui.')
-  await expect(start).toHaveAttribute('aria-invalid', 'true')
   await expect(start).toHaveAttribute('aria-describedby', 'event-form-error')
   await expect(start).toBeFocused()
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([])
@@ -247,100 +253,71 @@ test('le bouton Ajouter ouvre la saisie, qui accepte une date passée et gère l
   await expect(add).toBeFocused()
 
   await recordStart(page, '2025-03-12')
-  await expect(
-    page.getByRole('button', { name: 'Modifier la période du 12 mars 2025 (débutée le 12 mars 2025)' }),
-  ).toBeVisible()
+  await expect(page.getByRole('button', { name: '12 mars 2025, règles débutées le 12 mars 2025' })).toBeVisible()
 })
 
-test('le popup mobile sépare la période des maux et liste tous les jours de la durée', async ({ page }) => {
+test('les fenêtres restent lisibles et complètes sur petit écran', async ({ page }) => {
   await page.clock.install({ time: new Date('2025-03-20T12:00:00.000Z') })
-
   for (const viewport of [
     { width: 390, height: 844 },
     { width: 320, height: 568 },
   ]) {
-    await page.emulateMedia({ reducedMotion: viewport.width === 320 ? 'reduce' : 'no-preference' })
     await page.setViewportSize(viewport)
     await page.goto('/')
-    const add = page.getByRole('button', { name: 'Ajouter un événement' })
-    await add.click()
-
     const dialog = page.getByRole('dialog')
-    const next = dialog.getByRole('button', { name: 'Suivant' })
-    await expect(dialog.getByRole('heading', { name: 'Enregistrer une période' })).toBeFocused()
-    await expect(dialog.getByLabel('Début des règles')).toBeInViewport()
-    await expect(dialog.getByLabel('Durée (jours)')).toBeInViewport()
-    await expect(next).toBeInViewport()
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth === document.documentElement.clientWidth),
-    ).toBe(true)
-    expect((await new AxeBuilder({ page }).include('.event-dialog').analyze()).violations).toEqual([])
-
-    await next.click()
-    await expect(dialog.getByRole('heading', { name: 'Maux et symptômes' })).toBeFocused()
-    const day = dialog.getByLabel('Jour de la période')
-    await expect(day.locator('option')).toHaveCount(5)
-    await expect(day.locator('option').last()).toHaveText(/Jour 5 – 24 mars 2025/)
-    if (viewport.width === 320) {
-      const horizontalOffset = await dialog.locator('.event-dialog-stage:not([inert])').evaluate((element) => {
-        const transform = getComputedStyle(element).transform
-        return transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m41
-      })
-      expect(horizontalOffset).toBe(0)
+    const save = dialog.getByRole('button', { name: 'Enregistrer' })
+    const checkLayout = async () => {
+      expect(
+        await page.evaluate(() => {
+          const content = document.querySelector('.event-content')!
+          return (
+            document.documentElement.scrollWidth === document.documentElement.clientWidth &&
+            content.scrollWidth <= content.clientWidth
+          )
+        }),
+      ).toBe(true)
+      expect((await new AxeBuilder({ page }).include('.event-dialog').analyze()).violations).toEqual([])
     }
-    await expect(dialog.getByText(/tu peux aussi valider sans en ajouter/i)).toBeVisible()
-    const save = dialog.getByRole('button', { name: 'Valider' })
-    await expect(save).toBeInViewport()
-    expect((await new AxeBuilder({ page }).include('.event-dialog').analyze()).violations).toEqual([])
 
-    const content = dialog.locator('.event-dialog-content')
-    const contentSize = await content.evaluate((element) => ({
-      clientHeight: element.clientHeight,
-      scrollHeight: element.scrollHeight,
-    }))
-    if (viewport.width === 320) {
-      expect(contentSize.scrollHeight).toBeGreaterThan(contentSize.clientHeight)
-      await content.evaluate((element) => {
-        element.scrollTop = element.scrollHeight
-      })
-      await expect.poll(() => content.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+    await openPeriodForm(page, '2025-03-20')
+    for (const label of ['Premier jour', 'Dernier jour']) {
+      const field = dialog.getByLabel(label)
+      await expect(field).toBeInViewport()
+      const widths = await field.evaluate((element) => [
+        element.getBoundingClientRect().width,
+        element.closest('.event-content')!.clientWidth,
+      ])
+      expect(widths[0]).toBeGreaterThan(widths[1] * 0.85)
     }
     await expect(save).toBeInViewport()
-    const flow = dialog.getByRole('combobox', { name: 'Flux' })
-    await expect(flow).toBeVisible()
-    await flow.selectOption('3')
-    await expect(flow).toHaveValue('3')
-    await expect(save).toBeInViewport()
-    await day.selectOption('5')
-    await expect(day).toHaveValue('5')
-    await expect(day).toContainText('Jour 5 – 24 mars 2025')
-    await dialog.getByRole('button', { name: 'Retour à la période' }).click()
-    await expect(dialog.getByLabel('Début des règles')).toHaveValue('2025-03-20')
-    await expect(dialog.getByLabel('Durée (jours)')).toHaveValue('5')
-    await dialog.getByRole('button', { name: 'Annuler' }).click()
+    await checkLayout()
+    await save.click()
     await expect(dialog).toBeHidden()
-    await expect(add).toBeFocused()
-    if (viewport.width === 320) {
-      await add.click()
-      await expect(dialog.getByLabel('Début des règles')).toBeInViewport()
-      await expect(dialog.locator('.event-dialog-content')).toHaveJSProperty('scrollTop', 0)
-      await dialog.getByRole('button', { name: 'Annuler' }).click()
-    }
+
+    await page.getByRole('button', { name: '20 mars 2025, règles débutées le 20 mars 2025' }).click()
+    await dialog.getByRole('button', { name: 'Noter des symptômes' }).click()
+    await expect(dialog.getByRole('group')).toHaveCount(4)
+    await expect(save).toBeInViewport()
+    await dialog.getByRole('group', { name: 'Fatigue' }).getByRole('radio', { name: 'Fort' }).check()
+    await expect(dialog.getByRole('group', { name: 'Fatigue' }).getByRole('radio', { name: 'Fort' })).toBeChecked()
+    await expect(save).toBeInViewport()
+    await checkLayout()
+    await dialog.getByRole('button', { name: 'Annuler' }).click()
+    await page.getByRole('button', { name: '20 mars 2025, règles débutées le 20 mars 2025' }).click()
+    await dialog.getByRole('button', { name: /Modifier ces règles/ }).click()
+    await dialog.getByRole('button', { name: 'Supprimer cette période' }).click()
+    await checkLayout()
+    await dialog.getByRole('button', { name: 'Confirmer la suppression' }).click()
+    await expect(dialog).toBeHidden()
   }
 })
 
-test('le popup mobile conserve la saisie après un échec et confirme la reprise', async ({ page }) => {
+test('la fenêtre conserve la saisie après un échec et confirme la reprise', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.clock.install({ time: new Date('2025-03-20T12:00:00.000Z') })
   await page.goto('/')
-  await page.getByRole('button', { name: 'Ajouter un événement' }).click()
-
-  const dialog = page.getByRole('dialog')
-  const start = dialog.getByLabel('Début des règles')
-  const next = dialog.getByRole('button', { name: 'Suivant' })
-  await start.fill('2025-03-12')
-  await next.click()
-  const save = dialog.getByRole('button', { name: 'Valider' })
+  const dialog = await openPeriodForm(page, '2025-03-12')
+  const save = dialog.getByRole('button', { name: 'Enregistrer' })
   await page.evaluate(() => {
     const nativeAdd = IDBObjectStore.prototype.add
     IDBObjectStore.prototype.add = function (...args) {
@@ -356,70 +333,38 @@ test('le popup mobile conserve la saisie après un échec et confirme la reprise
   await save.click()
   await expect(dialog.getByRole('alert')).toHaveText('L’enregistrement a échoué. Vérifie les données et réessaie.')
   await expect(save).toBeFocused()
-  await expect(save).toBeInViewport()
-  await expect(dialog.getByText('12 mars 2025 · 5 jours')).toBeVisible()
-
-  await dialog.getByRole('button', { name: 'Retour à la période' }).click()
-  await expect(start).toHaveValue('2025-03-12')
-  await next.click()
+  await expect(dialog.getByLabel('Premier jour')).toHaveValue('2025-03-12')
   await save.click()
   await expect(dialog).toBeHidden()
   const status = page.locator('.home-save-status')
   await expect(status).toHaveText('Période enregistrée sur cet appareil.')
   await expect(status).toBeInViewport()
-  await expect(
-    page.getByRole('button', { name: 'Modifier la période du 12 mars 2025 (débutée le 12 mars 2025)' }),
-  ).toBeVisible()
+  await expect(page.getByRole('button', { name: '12 mars 2025, règles débutées le 12 mars 2025' })).toBeVisible()
   await page.clock.runFor(1001)
   await expect(status).toHaveText('')
 })
 
-test('ouvre une période du calendrier pour modifier sa durée et ses maux', async ({ page }) => {
+test('ouvre le jour touché, sans ouverture accidentelle au balayage, et se parcourt au clavier', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.clock.install({ time: new Date('2025-03-20T12:00:00.000Z') })
   await page.goto('/')
-  await recordStart(page, '2025-03-12')
-
-  const calendar = page.getByRole('table', { name: 'Calendrier pour mars 2025' })
-  const periodDayTwo = calendar.getByRole('button', {
-    name: 'Modifier la période du 13 mars 2025 (débutée le 12 mars 2025)',
-  })
-  await tapWithTouch(
-    page,
-    'button.calendar-period-edit[aria-label="Modifier la période du 13 mars 2025 (débutée le 12 mars 2025)"]',
-  )
-
   const dialog = page.getByRole('dialog')
-  const start = dialog.getByLabel('Début des règles')
-  const duration = dialog.getByLabel('Durée (jours)')
-  await expect(dialog.getByRole('heading', { name: 'Compléter une période' })).toBeFocused()
-  await expect(start).toHaveValue('2025-03-12')
-  await expect(duration).toHaveValue('5')
-  await duration.press('ArrowLeft')
-  await dialog.getByRole('button', { name: 'Suivant' }).click()
-
-  const day = dialog.getByLabel('Jour de la période')
-  await expect(day.locator('option')).toHaveCount(4)
-  await day.selectOption('2')
-  await dialog.getByRole('combobox', { name: 'Flux' }).selectOption('3')
-  await dialog.getByRole('button', { name: 'Valider' }).click()
+  await swipeFrom(page, 'button.calendar-day-action[aria-label="14 mars 2025"]', 140, 300)
+  await expect(page.getByRole('heading', { name: 'Février 2025' })).toBeVisible()
   await expect(dialog).toBeHidden()
-  await expect(periodDayTwo).toBeFocused()
+  await page.getByRole('button', { name: 'Mois suivant' }).click()
 
-  const periodDayFour = calendar.getByRole('button', {
-    name: 'Modifier la période du 15 mars 2025 (débutée le 12 mars 2025)',
-  })
-  await expect(periodDayFour).toBeVisible()
-  await tapWithTouch(
-    page,
-    'button.calendar-period-edit[aria-label="Modifier la période du 15 mars 2025 (débutée le 12 mars 2025)"]',
-  )
-  const editing = page.getByRole('dialog')
-  await expect(editing.getByLabel('Durée (jours)')).toHaveValue('4')
-  await editing.getByRole('button', { name: 'Suivant' }).click()
-  await editing.getByLabel('Jour de la période').selectOption('2')
-  await expect(editing.getByRole('combobox', { name: 'Flux' })).toHaveValue('3')
-  await editing.getByRole('button', { name: 'Annuler' }).click()
+  await tapWithTouch(page, 'button.calendar-day-action[aria-label="14 mars 2025"]')
+  await expect(dialog.getByLabel('Jour', { exact: true })).toHaveValue('2025-03-14')
+  await page.keyboard.press('Escape')
+  const day = page.getByRole('button', { name: '14 mars 2025', exact: true })
+  await expect(day).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await expect(page.getByRole('button', { name: '15 mars 2025', exact: true })).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('button', { name: '15 mars 2025', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(dialog.getByLabel('Jour', { exact: true })).toHaveValue('2025-03-15')
 })
 
 test('sélectionne plusieurs débuts distincts, bloque les doublons et les dates futures', async ({ page }) => {
@@ -455,12 +400,8 @@ test('sélectionne plusieurs débuts distincts, bloque les doublons et les dates
   await expect(page.locator('.calendar-section [role="status"]')).toContainText(
     '2 débuts enregistrés sur cet appareil.',
   )
-  await expect(
-    calendar.getByRole('button', { name: 'Modifier la période du 13 mars 2025 (débutée le 13 mars 2025)' }),
-  ).toBeVisible()
-  await expect(
-    calendar.getByRole('button', { name: 'Modifier la période du 16 mars 2025 (débutée le 16 mars 2025)' }),
-  ).toBeVisible()
+  await expect(calendar.getByRole('button', { name: '13 mars 2025, règles débutées le 13 mars 2025' })).toBeVisible()
+  await expect(calendar.getByRole('button', { name: '16 mars 2025, règles débutées le 16 mars 2025' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Ajouter plusieurs débuts' })).toBeFocused()
   await page.getByRole('button', { name: 'Accueil' }).click()
   await expect(page.getByRole('heading', { name: 'Pas encore assez de dates.' })).toBeVisible()
@@ -475,7 +416,7 @@ test('sélectionne plusieurs débuts distincts, bloque les doublons et les dates
   expect(accessibility.violations).toEqual([])
 })
 
-test('exporte une sauvegarde v2 et importe une sauvegarde valide après confirmation', async ({ page }) => {
+test('exporte une sauvegarde v3 et importe une sauvegarde valide après confirmation', async ({ page }) => {
   await page.clock.install({ time: new Date('2025-03-27T12:00:00.000Z') })
   await page.goto('/')
   await recordStart(page, '2025-03-27')
@@ -488,7 +429,7 @@ test('exporte une sauvegarde v2 et importe une sauvegarde valide après confirma
   const downloadPath = await download.path()
   expect(downloadPath).not.toBeNull()
   const exported = JSON.parse(await readFile(downloadPath!, 'utf8'))
-  expect(exported.version).toBe(2)
+  expect(exported.version).toBe(3)
   expect(exported.periods).toHaveLength(1)
   expect(exported.periods[0].startDate).toBe('2025-03-27')
   await expect(page.locator('#backup-export-status')).toContainText(/données personnelles et les réglages/i)
@@ -502,15 +443,13 @@ test('exporte une sauvegarde v2 et importe une sauvegarde valide après confirma
   await expect(page.getByRole('heading', { name: 'Aperçu de la sauvegarde' })).toBeVisible()
   await expect(page.locator('.backup-preview')).toContainText('JSON compatible')
   await expect(page.locator('.backup-preview')).toContainText('1 janvier 2025 au 27 mars 2025')
-  await expect(page.getByText(/remplacera les dates et réglages actuellement enregistrés/i)).toBeVisible()
+  await expect(page.getByText(/remplacera les dates, symptômes et réglages actuellement enregistrés/i)).toBeVisible()
   const importPreviewAccessibility = await new AxeBuilder({ page }).analyze()
   expect(importPreviewAccessibility.violations).toEqual([])
   await page.getByRole('button', { name: 'Remplacer les données actuelles' }).click()
   await expect(page.locator('#backup-import-status')).toContainText('Sauvegarde importée.')
   await page.getByRole('button', { name: 'Accueil' }).click()
-  await expect(
-    page.getByRole('button', { name: 'Modifier la période du 27 mars 2025 (débutée le 27 mars 2025)' }),
-  ).toBeVisible()
+  await expect(page.getByRole('button', { name: '27 mars 2025, règles débutées le 27 mars 2025' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Prochain début estimé' })).toBeVisible()
   await expect(page.getByText('24 avril', { exact: true })).toHaveAttribute('datetime', '2025-04-24')
 
@@ -530,15 +469,13 @@ test('un fichier invalide ou un import annulé ne modifie pas les données actue
     buffer: Buffer.from('{ ceci n’est pas du JSON'),
   })
   await expect(page.getByRole('alert')).toContainText(
-    'Ce fichier ne correspond pas à une sauvegarde JSON v1 ou v2 valide.',
+    'Ce fichier ne correspond pas à une sauvegarde JSON v1, v2 ou v3 valide.',
   )
   await expect(page.getByRole('button', { name: 'Remplacer les données actuelles' })).toHaveCount(0)
   const invalidBackupAccessibility = await new AxeBuilder({ page }).analyze()
   expect(invalidBackupAccessibility.violations).toEqual([])
   await page.getByRole('button', { name: 'Accueil' }).click()
-  await expect(
-    page.getByRole('button', { name: 'Modifier la période du 12 mars 2025 (débutée le 12 mars 2025)' }),
-  ).toBeVisible()
+  await expect(page.getByRole('button', { name: '12 mars 2025, règles débutées le 12 mars 2025' })).toBeVisible()
 
   await page.getByRole('button', { name: 'Réglages' }).click()
   await page.locator('#period-backup-file').setInputFiles({
@@ -550,9 +487,7 @@ test('un fichier invalide ou un import annulé ne modifie pas les données actue
   await page.getByRole('button', { name: 'Annuler l’import' }).click()
   await expect(page.locator('#backup-import-status')).toContainText('Import annulé.')
   await page.getByRole('button', { name: 'Accueil' }).click()
-  await expect(
-    page.getByRole('button', { name: 'Modifier la période du 12 mars 2025 (débutée le 12 mars 2025)' }),
-  ).toBeVisible()
+  await expect(page.getByRole('button', { name: '12 mars 2025, règles débutées le 12 mars 2025' })).toBeVisible()
   const accessibility = await new AxeBuilder({ page }).analyze()
   expect(accessibility.violations).toEqual([])
 })
@@ -613,28 +548,6 @@ test('reste dans la largeur aux tailles cibles et conserve thèmes, contraste et
   }
 
   await page.setViewportSize({ width: 320, height: 640 })
-  await page.getByRole('button', { name: 'Ajouter un événement' }).click()
-  const compactDialog = page.getByRole('dialog')
-  await compactDialog.getByRole('button', { name: 'Suivant' }).click()
-  await expect(compactDialog.getByRole('heading', { name: 'Maux et symptômes' })).toBeFocused()
-  await expect(compactDialog.getByLabel('Jour de la période').locator('option')).toHaveCount(5)
-  const dialogSpacing = await page.evaluate(() => {
-    const form = document.querySelector('#period-event-form')!.getBoundingClientRect()
-    const save = document.querySelector('.event-save')!.getBoundingClientRect()
-    const content = document.querySelector('.event-dialog-content')!
-    return {
-      gap: save.top - form.bottom,
-      canScroll: content.scrollHeight > content.clientHeight,
-    }
-  })
-  expect(dialogSpacing.gap).toBeGreaterThanOrEqual(8)
-  expect(dialogSpacing.canScroll).toBe(true)
-  await compactDialog.locator('.event-dialog-content').evaluate((element) => {
-    element.scrollTop = element.scrollHeight
-  })
-  await expect(compactDialog.getByRole('button', { name: 'Valider' })).toBeInViewport()
-  await page.keyboard.press('Escape')
-
   await page.emulateMedia({ colorScheme: 'dark', contrast: 'more', reducedMotion: 'reduce' })
   await page.getByRole('button', { name: 'Réglages' }).click()
   await page.getByLabel('Apparence').selectOption('dark')

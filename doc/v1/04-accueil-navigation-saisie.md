@@ -6,7 +6,10 @@
 
 ## Parcours
 
-- Le bouton central permet d’ajouter un début, une durée indicative de cinq jours par défaut et des observations facultatives. Pour corriger ou supprimer une période, ouvre-la depuis le calendrier. Une correction conserve l’identifiant même si le début change; la suppression demande une confirmation qui nomme le début.
+- Le bouton central (aujourd’hui) ou un jour passé du calendrier ouvre le choix « Que veux-tu noter ? » : des symptômes, le début des règles, leur dernier jour ou une correction de la période.
+- Les symptômes sont rattachés à une date, pas à une période. Corriger ou supprimer une période ne les modifie pas. Le flux est proposé pendant les règles.
+- Sans dernier jour, cinq jours sont supposés et signalés comme tels. Un chevauchement est refusé en nommant la période concernée.
+- Une correction conserve l’identifiant même si le début change; la suppression demande une confirmation qui nomme le début.
 - La fenêtre s'ouvre avec le focus dedans, se ferme au clavier et rend le focus au bouton d'origine. Le fond n'est pas utilisable au clavier tant qu'elle est ouverte. Ne pas masquer le bas de la fenêtre sous la barre de navigation ou le clavier mobile.
 - Le calendrier garde la navigation mensuelle et ajoute « Aujourd'hui » pour revenir au mois courant ; préciser si ce bouton ramène également le défilement sur le calendrier.
 - `?view=calendar` ouvre Statistiques sans réécrire l’entrée d’historique du navigateur. Les commandes arrière et avant restaurent la destination correspondante. En revenant sur Accueil, le calendrier peut revenir au mois courant.

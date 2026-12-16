@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPeriodDataStore } from './data/period-data-store'
@@ -61,7 +61,7 @@ describe('PeriodPeriods app', () => {
     const calendar = await screen.findByRole('table', { name: 'Calendrier pour mars 2025' })
     expect(
       within(calendar).getByRole('button', {
-        name: 'Modifier la période du 12 mars 2025 (débutée le 12 mars 2025)',
+        name: '12 mars 2025, règles débutées le 12 mars 2025',
       }),
     ).toBeInTheDocument()
     expect(
@@ -117,7 +117,7 @@ describe('PeriodPeriods app', () => {
 
     expect(
       within(calendar).getByRole('button', {
-        name: 'Modifier la période du 16 mars 2025 (débutée le 16 mars 2025)',
+        name: '16 mars 2025, règles débutées le 16 mars 2025',
       }),
     ).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Dernier début enregistré' })).not.toBeInTheDocument()
@@ -370,5 +370,63 @@ describe('PeriodPeriods app', () => {
     expect(localStorage.getItem('periodperiods-next-backup-reminder')).toBeNull()
     clickDownload.mockRestore()
     vi.unstubAllGlobals()
+  })
+
+  it('logs a symptom outside any period from the calendar and finds it again', async () => {
+    const user = userEvent.setup()
+    render(<App store={store} today="2025-03-20" />)
+
+    await user.click(await screen.findByRole('button', { name: '14 mars 2025' }))
+    expect(screen.getByLabelText('Jour')).toHaveValue('2025-03-14')
+    expect(screen.queryByRole('button', { name: /Dernier jour/ })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Noter des symptômes' }))
+    expect(screen.queryByRole('group', { name: 'Flux' })).not.toBeInTheDocument()
+    const fatigue = screen.getByRole('group', { name: 'Fatigue' })
+    expect(within(fatigue).getByRole('radio', { name: 'Pas noté' })).toBeChecked()
+    await user.click(within(fatigue).getByRole('radio', { name: 'Moyen' }))
+    await user.click(screen.getByRole('button', { name: 'Enregistrer' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '14 mars 2025' })).toHaveAccessibleDescription(/notés/),
+    )
+    await expect(store.getDayLogs()).resolves.toEqual([{ date: '2025-03-14', fatigueIntensity: 2 }])
+    await expect(store.getPeriods()).resolves.toEqual([])
+  })
+
+  it('saves the current day before moving to another and stays there when saving fails', async () => {
+    await store.saveDayLog({ date: '2025-03-19', headache: true })
+    const user = userEvent.setup()
+    render(<App store={store} today="2025-03-20" />)
+    await user.click(await screen.findByRole('button', { name: 'Ajouter un événement' }))
+    await user.click(screen.getByRole('button', { name: 'Noter des symptômes' }))
+    const fatigue = () => within(screen.getByRole('group', { name: 'Fatigue' }))
+    await user.click(fatigue().getByRole('radio', { name: 'Fort' }))
+
+    const save = vi.spyOn(store, 'saveDayLog').mockRejectedValueOnce(new Error('full'))
+    fireEvent.change(screen.getByLabelText('Jour'), { target: { value: '2025-03-19' } })
+    expect(await screen.findByText(/L’enregistrement a échoué/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Jour')).toHaveValue('2025-03-20')
+    expect(fatigue().getByRole('radio', { name: 'Fort' })).toBeChecked()
+
+    fireEvent.change(screen.getByLabelText('Jour'), { target: { value: '2025-03-19' } })
+    expect(await screen.findByText('Ancien suivi : présents')).toBeInTheDocument()
+    expect(fatigue().getByRole('radio', { name: 'Pas noté' })).toBeChecked()
+    expect(save).toHaveBeenCalledTimes(2)
+    await expect(store.getDayLogs()).resolves.toContainEqual({ date: '2025-03-20', fatigueIntensity: 3 })
+  })
+
+  it('starts and ends a period from the day it happened', async () => {
+    const user = userEvent.setup()
+    render(<App store={store} today="2025-03-20" />)
+    await user.click(await screen.findByRole('button', { name: '10 mars 2025' }))
+    await user.click(screen.getByRole('button', { name: 'Mes règles ont commencé ce jour' }))
+    await user.click(screen.getByRole('button', { name: 'Enregistrer' }))
+    await user.click(await screen.findByRole('button', { name: '13 mars 2025, règles débutées le 10 mars 2025' }))
+    await user.click(screen.getByRole('button', { name: /Dernier jour des règles/ }))
+
+    expect(await screen.findByRole('button', { name: '14 mars 2025' })).toBeInTheDocument()
+    const [period] = await store.getPeriods()
+    expect(period).toMatchObject({ startDate: '2025-03-10', durationDays: 4 })
+    expect(period).not.toHaveProperty('durationIsDefault')
   })
 })

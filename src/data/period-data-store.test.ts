@@ -43,11 +43,80 @@ describe('period data store', () => {
     expect(migrated).toMatchObject({ durationDays: 3 })
     expect(migrated).not.toHaveProperty('endDate')
 
-    const dailyLogs = [{ day: 2, flow: 'heavy', headache: false }] as const
-    await store.updatePeriod('legacy', { dailyLogs: [...dailyLogs] })
+    const day = { date: '2025-03-31', flow: 'heavy', headache: false } as const
+    await store.saveDayLog(day)
     await store.importBackup(await store.exportBackup())
-    await expect(store.getPeriod('legacy')).resolves.toMatchObject({ durationDays: 3, dailyLogs })
-    await expect(store.updatePeriod('legacy', { durationDays: 1 })).rejects.toThrow(/distinct days/)
+    await expect(store.getPeriod('legacy')).resolves.toMatchObject({ durationDays: 3 })
+    await expect(store.getDayLogs()).resolves.toEqual([day])
+  })
+
+  it('moves period-relative observations to their dates, letting the latest overlapping start win', async () => {
+    const legacy = new Dexie(databaseName)
+    legacy.version(3).stores({ periods: 'id,&startDate', settings: 'key' })
+    const timestamps = { createdAt: '2025-03-08T00:00:00.000Z', updatedAt: '2025-03-08T00:00:00.000Z' }
+    await legacy.table('periods').bulkAdd([
+      {
+        id: 'b',
+        startDate: '2025-03-10',
+        durationDays: 5,
+        dailyLogs: [{ day: 1, flowIntensity: 1 }, { day: 2 }],
+        ...timestamps,
+      },
+      {
+        id: 'a',
+        startDate: '2025-03-08',
+        durationDays: 5,
+        dailyLogs: [
+          { day: 1, headache: true },
+          { day: 3, flow: 'heavy', fatigueIntensity: 2 },
+        ],
+        note: 'kept',
+        ...timestamps,
+      },
+      {
+        id: 'far',
+        startDate: '2025-04-08',
+        durationDays: Number.MAX_SAFE_INTEGER,
+        dailyLogs: [{ day: Number.MAX_SAFE_INTEGER, flowIntensity: 3 }],
+        ...timestamps,
+      },
+    ])
+    legacy.close()
+
+    await expect(store.getDayLogs()).resolves.toEqual([
+      { date: '2025-03-08', headache: true },
+      { date: '2025-03-10', flowIntensity: 1, fatigueIntensity: 2 },
+    ])
+    const migrated = await store.getPeriods()
+    expect(migrated).toHaveLength(3)
+    expect(migrated[0]).toEqual({ id: 'a', startDate: '2025-03-08', durationDays: 5, note: 'kept', ...timestamps })
+  })
+
+  it('logs a day without any period and clears it when nothing is left', async () => {
+    await store.saveDayLog({ date: '2025-03-20', fatigueIntensity: 2 })
+    await expect(store.getDayLogs()).resolves.toEqual([{ date: '2025-03-20', fatigueIntensity: 2 }])
+    await store.saveDayLog({ date: '2025-03-20' })
+    await expect(store.getDayLogs()).resolves.toEqual([])
+    await expect(store.saveDayLog({ date: '2025-02-30', fatigueIntensity: 2 })).rejects.toThrow(/date/)
+    await expect(store.saveDayLog({ date: '2025-03-20', fatigueIntensity: 4 as 3 })).rejects.toThrow(/1 to 3/)
+  })
+
+  it('keeps observations in place when a period moves, shrinks, or is deleted', async () => {
+    const period = await store.addPeriod({ startDate: '2025-03-08' })
+    const day = { date: '2025-03-11', crampsIntensity: 3 } as const
+    await store.saveDayLog(day)
+    await store.updatePeriod(period.id, { startDate: '2025-03-09' })
+    await store.updatePeriod(period.id, { durationDays: 1 })
+    await expect(store.getDayLogs()).resolves.toEqual([day])
+    await store.deletePeriod(period.id)
+    await expect(store.getDayLogs()).resolves.toEqual([day])
+  })
+
+  it('marks an assumed duration until an end is recorded', async () => {
+    const period = await store.addPeriod({ startDate: '2025-03-08' })
+    expect(period).toMatchObject({ durationDays: 5, durationIsDefault: true })
+    await expect(store.updatePeriod(period.id, { note: 'x' })).resolves.toHaveProperty('durationIsDefault', true)
+    await expect(store.updatePeriod(period.id, { durationDays: 5 })).resolves.not.toHaveProperty('durationIsDefault')
   })
 
   it('migrates saved daily ratings from five levels to the three-level scale', async () => {
@@ -71,17 +140,9 @@ describe('period data store', () => {
     })
     legacy.close()
 
-    await expect(store.getPeriod('legacy-ratings')).resolves.toMatchObject({
-      dailyLogs: [
-        {
-          day: 1,
-          flowIntensity: 1,
-          headacheIntensity: 2,
-          crampsIntensity: 2,
-          fatigueIntensity: 3,
-        },
-      ],
-    })
+    await expect(store.getDayLogs()).resolves.toEqual([
+      { date: '2025-03-08', flowIntensity: 1, headacheIntensity: 2, crampsIntensity: 2, fatigueIntensity: 3 },
+    ])
   })
 
   it('keeps optional details independent from the caller input', async () => {
@@ -233,14 +294,14 @@ describe('period data store', () => {
     await expect(store.getSettings()).resolves.toEqual(settings)
   })
 
-  it('exports periods and current settings in the version 2 envelope', async () => {
+  it('exports periods and current settings in the version 3 envelope', async () => {
     const period = await store.addPeriod({ startDate: '2025-03-08', flow: 'medium' })
     const settings = { forecastMethod: 'mean-6', firstDayOfWeek: 0 } as const
     await store.saveSettings(settings)
 
     const backup = JSON.parse(await store.exportBackup())
 
-    expect(backup).toEqual({ version: 2, periods: [period], settings })
+    expect(backup).toEqual({ version: 3, periods: [period], days: [], settings })
   })
 
   it('restores the same periods and settings from its own export', async () => {
@@ -261,8 +322,9 @@ describe('period data store', () => {
   it('exports an empty backup with default settings', async () => {
     const backup = JSON.parse(await store.exportBackup())
     expect(backup).toEqual({
-      version: 2,
+      version: 3,
       periods: [],
+      days: [],
       settings: { forecastMethod: 'median-6', firstDayOfWeek: 1 },
     })
   })
@@ -308,17 +370,8 @@ describe('period data store', () => {
 
     await store.importBackup(backup)
 
-    await expect(store.getPeriods()).resolves.toMatchObject([
-      {
-        dailyLogs: [
-          {
-            flowIntensity: 1,
-            headacheIntensity: 2,
-            crampsIntensity: 2,
-            fatigueIntensity: 3,
-          },
-        ],
-      },
+    await expect(store.getDayLogs()).resolves.toEqual([
+      { date: '2025-03-08', flowIntensity: 1, headacheIntensity: 2, crampsIntensity: 2, fatigueIntensity: 3 },
     ])
   })
 
@@ -362,11 +415,12 @@ describe('period data store', () => {
 
     await store.importBackup(backup)
 
-    await expect(store.getPeriod(period.id)).resolves.toEqual({ ...period, durationDays: 5 })
+    await expect(store.getPeriod(period.id)).resolves.toEqual({ ...period, durationDays: 5, durationIsDefault: true })
   })
 
   it('rolls back all data if the second IndexedDB record write fails during import', async () => {
     const existing = await store.addPeriod({ startDate: '2025-03-08', note: 'Keep this record' })
+    const existingDay = await store.saveDayLog({ date: '2025-03-15', fatigueIntensity: 1 })
     const existingSettings = { forecastMethod: 'mean-6', firstDayOfWeek: 0 } as const
     await store.saveSettings(existingSettings)
     const backup = JSON.stringify({
@@ -411,11 +465,31 @@ describe('period data store', () => {
     }
 
     await expect(store.getPeriods()).resolves.toEqual([existing])
+    await expect(store.getDayLogs()).resolves.toEqual([existingDay])
     await expect(store.getSettings()).resolves.toEqual(existingSettings)
   })
 
   it.each([
-    ['unknown version', { version: 3, periods: [], settings: { forecastMethod: 'median-6', firstDayOfWeek: 1 } }],
+    [
+      'duplicate day',
+      {
+        version: 3,
+        periods: [],
+        days: [{ date: '2025-03-08', fatigueIntensity: 1 }, { date: '2025-03-08' }],
+        settings: { forecastMethod: 'median-6', firstDayOfWeek: 1 },
+      },
+    ],
+    [
+      'unknown day key',
+      {
+        version: 3,
+        periods: [],
+        days: [{ date: '2025-03-08', mood: 1 }],
+        settings: { forecastMethod: 'median-6', firstDayOfWeek: 1 },
+      },
+    ],
+    ['missing days', { version: 3, periods: [], settings: { forecastMethod: 'median-6', firstDayOfWeek: 1 } }],
+    ['unknown version', { version: 4, periods: [], settings: { forecastMethod: 'median-6', firstDayOfWeek: 1 } }],
     [
       'unknown envelope key',
       { version: 1, periods: [], settings: { forecastMethod: 'median-6', firstDayOfWeek: 1 }, extra: true },

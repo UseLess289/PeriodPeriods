@@ -15,13 +15,15 @@ export function convertLegacyIntensityToThreeLevels(value: number): Intensity {
   return Math.max(1, Math.min(3, Math.round((value - 1) / 2) + 1)) as Intensity
 }
 
-export type PeriodDay = {
-  day: number
+/** Equivalent of the older flow words on the three-level scale. */
+export const FLOW_INTENSITIES = { light: 1, medium: 2, heavy: 3 } as const satisfies Record<FlowLevel, Intensity>
+
+export type DailyObservation = {
   flow?: FlowLevel
   headache?: boolean
 } & Partial<Record<DailyIntensity, Intensity>>
 
-export function pickDailyIntensities(entry: PeriodDay): Partial<Record<DailyIntensity, Intensity>> {
+export function pickDailyIntensities(entry: DailyObservation): Partial<Record<DailyIntensity, Intensity>> {
   const intensities: Partial<Record<DailyIntensity, Intensity>> = {}
   for (const key of DAILY_INTENSITIES) {
     const value = entry[key]
@@ -30,7 +32,7 @@ export function pickDailyIntensities(entry: PeriodDay): Partial<Record<DailyInte
   return intensities
 }
 
-export function hasDailyObservation(entry: PeriodDay): boolean {
+export function hasDailyObservation(entry: DailyObservation): boolean {
   return (
     entry.flow !== undefined ||
     entry.headache !== undefined ||
@@ -43,7 +45,8 @@ export type NewPeriod = {
   /** Legacy import field. Stored periods use durationDays instead. */
   endDate?: CivilDate
   durationDays?: number
-  dailyLogs?: PeriodDay[]
+  /** The end was never given: durationDays is an assumption, not a recorded length. */
+  durationIsDefault?: true
   flow?: FlowLevel
   symptoms?: string[]
   note?: string
@@ -114,7 +117,7 @@ export function assertValidNewPeriod(value: unknown): asserts value is NewPeriod
     }
   }
 
-  const { durationDays, dailyLogs } = value
+  const { durationDays, durationIsDefault } = value
   if (
     durationDays !== undefined &&
     (typeof durationDays !== 'number' ||
@@ -124,39 +127,8 @@ export function assertValidNewPeriod(value: unknown): asserts value is NewPeriod
   ) {
     throw new RangeError('durationDays must be a positive integer and must not be combined with endDate')
   }
-  if (dailyLogs !== undefined) {
-    if (!Array.isArray(dailyLogs)) throw new TypeError('dailyLogs must be an array')
-    const duration =
-      typeof durationDays === 'number'
-        ? durationDays
-        : typeof value.endDate === 'string'
-          ? daysBetweenCivilDates(value.startDate, value.endDate) + 1
-          : DEFAULT_PERIOD_DURATION
-    const seen = new Set<number>()
-    for (const entry of dailyLogs as unknown[]) {
-      if (
-        !isRecord(entry) ||
-        typeof entry.day !== 'number' ||
-        !Number.isSafeInteger(entry.day) ||
-        entry.day < 1 ||
-        entry.day > duration ||
-        seen.has(entry.day)
-      ) {
-        throw new RangeError('Daily logs must refer to distinct days within the period')
-      }
-      if (entry.flow !== undefined && entry.flow !== 'light' && entry.flow !== 'medium' && entry.flow !== 'heavy') {
-        throw new TypeError('Invalid daily flow')
-      }
-      if (entry.headache !== undefined && typeof entry.headache !== 'boolean')
-        throw new TypeError('Invalid headache value')
-      for (const key of DAILY_INTENSITIES) {
-        const level = entry[key]
-        if (level !== undefined && (typeof level !== 'number' || !Number.isInteger(level) || level < 1 || level > 3)) {
-          throw new RangeError(`${key} must be an integer from 1 to 3`)
-        }
-      }
-      seen.add(entry.day)
-    }
+  if (durationIsDefault !== undefined && (durationIsDefault !== true || value.endDate !== undefined)) {
+    throw new TypeError('durationIsDefault must be true or absent and must not be combined with endDate')
   }
 
   const { flow } = value
@@ -188,16 +160,7 @@ export function copyValidatedNewPeriod(value: unknown): NewPeriod {
     startDate: value.startDate,
     ...(value.endDate === undefined ? {} : { endDate: value.endDate }),
     ...(value.durationDays === undefined ? {} : { durationDays: value.durationDays }),
-    ...(value.dailyLogs === undefined
-      ? {}
-      : {
-          dailyLogs: value.dailyLogs.map((entry) => ({
-            day: entry.day,
-            ...(entry.flow === undefined ? {} : { flow: entry.flow }),
-            ...(entry.headache === undefined ? {} : { headache: entry.headache }),
-            ...pickDailyIntensities(entry),
-          })),
-        }),
+    ...(value.durationIsDefault === undefined ? {} : { durationIsDefault: value.durationIsDefault }),
     ...(value.flow === undefined ? {} : { flow: value.flow }),
     ...(value.symptoms === undefined ? {} : { symptoms: [...value.symptoms] }),
     ...(value.note === undefined ? {} : { note: value.note }),
@@ -206,7 +169,12 @@ export function copyValidatedNewPeriod(value: unknown): NewPeriod {
 
 export function normalizePeriod(value: unknown): Omit<NewPeriod, 'endDate'> & { durationDays: number } {
   const { endDate, ...fields } = copyValidatedNewPeriod(value)
-  return { ...fields, durationDays: getPeriodDuration({ ...fields, endDate }) }
+  const endIsUnknown = endDate === undefined && fields.durationDays === undefined
+  return {
+    ...fields,
+    durationDays: getPeriodDuration({ ...fields, endDate }),
+    ...(endIsUnknown ? { durationIsDefault: true as const } : {}),
+  }
 }
 
 export function assertValidAppSettings(value: unknown): asserts value is AppSettings {

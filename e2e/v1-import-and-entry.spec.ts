@@ -1,133 +1,90 @@
 import { expect, test } from '@playwright/test'
-import type { Locator } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
+import { openPeriodForm } from './record-start'
 
-async function showDailyDetails(dialog: Locator) {
-  const next = dialog.getByRole('button', { name: 'Suivant', exact: true })
-  if (await next.isVisible()) {
-    await next.click()
-    return
-  }
-
-  const details = dialog.locator('details')
-  if ((await details.count()) && !(await details.evaluate((element: HTMLDetailsElement) => element.open))) {
-    await details.locator('summary').click()
-  }
-}
-
-async function savePeriod(dialog: Locator) {
-  const validate = dialog.getByRole('button', { name: 'Valider', exact: true })
-  if (await validate.isVisible()) {
-    await validate.click()
-    return
-  }
-  await dialog.getByRole('button', { name: 'Enregistrer', exact: true }).click()
-}
-
-async function setIntensity(dialog: Locator, label: string, value: number) {
-  const select = dialog.getByRole('combobox', { name: label, exact: true })
-  if (await select.isVisible()) {
-    await select.selectOption(String(value))
-    return
-  }
-
-  const wheel = dialog.getByRole('spinbutton', { name: label, exact: true })
-  if (value === 0) await wheel.press('Home')
-  else if (value === 3) await wheel.press('End')
-  else {
-    await wheel.press('Home')
-    for (let step = 0; step < value; step += 1) await wheel.press('ArrowUp')
-  }
-}
-
-test('enregistre une période complète et la complète depuis la fenêtre de saisie', async ({ page }) => {
+test('note des règles puis le flux et un symptôme sur le jour touché', async ({ page }) => {
   await page.clock.install({ time: new Date('2025-03-20T12:00:00.000Z') })
   await page.goto('/')
-  await page.getByRole('button', { name: 'Ajouter un événement' }).click()
-  const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('Début des règles').fill('2025-03-12')
-  const duration = dialog.getByRole('slider', { name: 'Durée (jours)' })
-  await expect(duration).toHaveValue('5')
-  await duration.press('ArrowLeft')
-  await showDailyDetails(dialog)
-  await dialog.getByLabel('Jour de la période').selectOption('2')
-  await setIntensity(dialog, 'Flux', 3)
-  await setIntensity(dialog, 'Maux de tête', 1)
-  await setIntensity(dialog, 'Crampes', 1)
-  await savePeriod(dialog)
-  await expect(dialog).not.toBeVisible()
-  await expect(
-    page.getByRole('button', { name: 'Modifier la période du 12 mars 2025 (débutée le 12 mars 2025)' }),
-  ).toBeVisible()
+  const dialog = await openPeriodForm(page, '2025-03-12')
+  await expect(dialog.getByText(/5 jours sont supposés/)).toBeVisible()
+  await dialog.getByLabel('Dernier jour').fill('2025-03-15')
+  await expect(dialog.getByText('Durée : 4 jours.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Enregistrer' }).click()
+  await expect(dialog).toBeHidden()
 
-  await page.getByRole('button', { name: 'Modifier la période du 12 mars 2025 (débutée le 12 mars 2025)' }).click()
-  const editing = page.getByRole('dialog')
-  await expect(editing.getByLabel('Début des règles')).toHaveValue('2025-03-12')
-  await expect(editing.getByRole('heading', { name: 'Compléter une période' })).toBeVisible()
-  await expect(editing.getByLabel('Durée (jours)')).toHaveValue('4')
-  await showDailyDetails(editing)
-  await editing.getByLabel('Jour de la période').selectOption('2')
-  const flow = editing.getByRole('combobox', { name: 'Flux', exact: true })
-  const headaches = editing.getByRole('combobox', { name: 'Maux de tête' })
-  const cramps = editing.getByRole('combobox', { name: 'Crampes' })
-  if (await flow.isVisible()) {
-    await expect(flow).toHaveValue('3')
-    await expect(headaches).toHaveValue('1')
-    await expect(cramps).toHaveValue('1')
-  } else {
-    await expect(editing.getByRole('spinbutton', { name: 'Flux', exact: true })).toHaveAttribute('aria-valuenow', '3')
-    await expect(editing.getByRole('spinbutton', { name: 'Maux de tête' })).toHaveAttribute('aria-valuenow', '1')
-    await expect(editing.getByRole('spinbutton', { name: 'Crampes' })).toHaveAttribute('aria-valuenow', '1')
-  }
-  await editing.getByRole('button', { name: 'Annuler' }).click()
+  const dayFour = page.getByRole('button', { name: '15 mars 2025, règles débutées le 12 mars 2025' })
+  await dayFour.click()
+  await expect(dialog.getByLabel('Jour', { exact: true })).toHaveValue('2025-03-15')
+  await dialog.getByRole('button', { name: 'Noter des symptômes' }).click()
+  await expect(dialog.getByLabel('Jour', { exact: true })).toHaveValue('2025-03-15')
+  await dialog.getByRole('group', { name: 'Flux' }).getByRole('radio', { name: 'Fort' }).check()
+  await dialog.getByRole('group', { name: 'Crampes' }).getByRole('radio', { name: 'Léger' }).check()
+  await dialog.getByRole('button', { name: 'Enregistrer' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(dayFour).toBeFocused()
+  await expect(dayFour).toHaveAccessibleDescription(/Symptômes ou flux notés/)
+
+  // Moving the start leaves the observation on its own date.
+  await dayFour.click()
+  await dialog.getByRole('button', { name: /Modifier ces règles/ }).click()
+  await dialog.getByLabel('Premier jour').fill('2025-03-13')
+  await dialog.getByRole('button', { name: 'Enregistrer' }).click()
+  await page.getByRole('button', { name: '15 mars 2025, règles débutées le 13 mars 2025' }).click()
+  await dialog.getByRole('button', { name: 'Noter des symptômes' }).click()
+  await expect(dialog.getByRole('group', { name: 'Flux' }).getByRole('radio', { name: 'Fort' })).toBeChecked()
 })
 
-test('enregistre aujourd’hui avec le parcours adapté à la largeur et exporte les jours relatifs', async ({ page }) => {
+test('note un symptôme hors règles et le retrouve au calendrier, en statistiques et dans l’export', async ({
+  page,
+}) => {
   await page.clock.install({ time: new Date('2025-03-20T12:00:00.000Z') })
   await page.goto('/')
-  const add = page.getByRole('button', { name: 'Ajouter un événement' })
-  await expect(add).toBeVisible()
-  const bounds = (await add.boundingBox())!
-  const x = bounds.x + bounds.width / 2
-  const y = bounds.y + bounds.height / 2
-  await page.mouse.click(x, y)
-  const dialog = page.getByRole('dialog')
-  await expect(dialog.getByLabel('Début des règles')).toHaveValue('2025-03-20')
-  await expect(dialog.getByLabel('Durée (jours)')).toHaveValue('5')
-  if ((page.viewportSize()?.width ?? 0) <= 480) {
-    await expect(dialog.getByRole('heading', { name: 'Enregistrer une période' })).toBeFocused()
-    await expect(dialog.getByRole('button', { name: 'Suivant' })).toBeVisible()
-  } else {
-    await expect(dialog.getByRole('button', { name: 'Enregistrer' })).toBeFocused()
-  }
-  await page.mouse.click(x, y)
-  if ((page.viewportSize()?.width ?? 0) <= 480) {
-    await expect(dialog.getByRole('heading', { name: 'Maux et symptômes' })).toBeFocused()
-    const day = dialog.getByLabel('Jour de la période')
-    await expect(day.locator('option')).toHaveCount(5)
-    await expect(day.locator('option').last()).toHaveText(/Jour 5 – 24 mars 2025/)
-    await day.selectOption('5')
-    await dialog.getByRole('combobox', { name: 'Flux' }).selectOption('3')
-    await page.mouse.click(x, y)
-  }
+  let dialog = await openPeriodForm(page, '2025-03-01')
+  await dialog.getByRole('button', { name: 'Enregistrer' }).click()
   await expect(dialog).toBeHidden()
-  await expect(page.locator('.has-period-day')).toHaveCount(1)
-  await expect(page.locator('time[datetime="2025-03-24"]')).not.toHaveAccessibleName(/observation/i)
 
-  if ((page.viewportSize()?.width ?? 0) <= 480) {
-    await page.getByRole('button', { name: 'Modifier la période du 20 mars 2025 (débutée le 20 mars 2025)' }).click()
-    const editing = page.getByRole('dialog')
-    await editing.getByRole('button', { name: 'Suivant' }).click()
-    await editing.getByLabel('Jour de la période').selectOption('5')
-    await expect(editing.getByRole('combobox', { name: 'Flux' })).toHaveValue('3')
-    await editing.getByRole('button', { name: 'Annuler' }).click()
-  }
+  const day = page.getByRole('button', { name: '18 mars 2025', exact: true })
+  await day.click()
+  dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Noter des symptômes' }).click()
+  await expect(dialog.getByRole('group', { name: 'Flux' })).toHaveCount(0)
+  await dialog.getByRole('group', { name: 'Fatigue' }).getByRole('radio', { name: 'Moyen' }).check()
+  await dialog.getByRole('button', { name: 'Enregistrer' }).click()
+  await expect(page.getByText('Symptômes enregistrés sur cet appareil.')).toBeVisible()
+  await page.reload()
+  await expect(day).toHaveAccessibleDescription(/Symptômes ou flux notés/)
+  await expect(page.locator('td:has(time[datetime="2025-03-18"]) .observation-mark')).toBeVisible()
+  await expect(page.locator('td:has(time[datetime="2025-03-18"])')).not.toHaveClass(/has-period-day/)
+
+  await page.getByRole('button', { name: 'Statistiques' }).click()
+  await page.getByLabel('Afficher').selectOption('fatigueIntensity')
+  await expect(page.getByRole('cell', { name: 'Jour 18 : 2 sur 3' })).toBeVisible()
 
   await page.getByRole('button', { name: 'Réglages' }).click()
-  const download = page.waitForEvent('download')
+  const pending = page.waitForEvent('download')
   await page.getByRole('button', { name: 'Télécharger les données sans dates' }).click()
-  expect((await download).suggestedFilename()).toBe('periodperiods-analysis.json')
+  const download = await pending
+  expect(download.suggestedFilename()).toBe('periodperiods-analysis.json')
+  expect(JSON.parse(await readFile((await download.path())!, 'utf8')).days).toEqual([{ day: 17, fatigueIntensity: 2 }])
   await page.getByText('Afficher le prompt d’analyse').click()
   await expect(page.getByLabel('Prompt d’analyse')).toHaveValue(/Ne traite pas les données manquantes/)
+})
+
+test('termine les règles en un geste et refuse un chevauchement', async ({ page }) => {
+  await page.clock.install({ time: new Date('2025-03-20T12:00:00.000Z') })
+  await page.goto('/')
+  let dialog = await openPeriodForm(page, '2025-03-10')
+  await dialog.getByRole('button', { name: 'Enregistrer' }).click()
+  await page.getByRole('button', { name: '12 mars 2025, règles débutées le 10 mars 2025' }).click()
+  await dialog.getByRole('button', { name: /Dernier jour des règles/ }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('button', { name: '13 mars 2025', exact: true })).toBeVisible()
+
+  dialog = await openPeriodForm(page, '2025-03-08')
+  await dialog.getByLabel('Dernier jour').fill('2025-03-11')
+  await dialog.getByRole('button', { name: 'Enregistrer' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('chevauchent les règles débutées le 10 mars 2025')
+  await expect(dialog.getByLabel('Premier jour')).toBeFocused()
 })
 
 test('importe les jours Flo en conservant les réglages et signale les doublons', async ({ page }) => {

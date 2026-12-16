@@ -66,23 +66,19 @@ test('uses equal-width bottom navigation and shows Add only on Home', async ({ p
   await expect(addButton).toBeVisible()
 })
 
-test('uses 1–3 ratings in every event popup intensity wheel', async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 900 })
+test('offers the same four labelled ratings for every symptom', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: 'Ajouter un événement' }).click()
-
-  const dialog = page.getByRole('dialog', { name: 'Enregistrer une période' })
-  const wheels = dialog.getByRole('spinbutton')
-  await expect(wheels).toHaveCount(4)
-  for (const wheel of await wheels.all()) {
-    await expect(wheel).toHaveAttribute('aria-valuemin', '0')
-    await expect(wheel).toHaveAttribute('aria-valuemax', '3')
-    await expect(wheel).toHaveAttribute('aria-valuetext', 'Non renseigné')
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Noter des symptômes' }).click()
+  const groups = dialog.getByRole('group')
+  await expect(groups).toHaveCount(3)
+  for (const group of await groups.all()) {
+    await expect(group.getByRole('radio')).toHaveCount(4)
+    await expect(group.getByRole('radio', { name: 'Pas noté' })).toBeChecked()
   }
-
-  await wheels.first().press('End')
-  await expect(wheels.first()).toHaveAttribute('aria-valuenow', '3')
-  await expect(wheels.first()).toHaveAttribute('aria-valuetext', '3 / 3')
-  await wheels.first().press('ArrowUp')
-  await expect(wheels.first()).toHaveAttribute('aria-valuenow', '3')
+  const headache = dialog.getByRole('group', { name: 'Maux de tête' })
+  await headache.getByRole('radio', { name: 'Pas noté' }).focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(headache.getByRole('radio', { name: 'Léger' })).toBeChecked()
 })

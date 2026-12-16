@@ -15,10 +15,10 @@ test('blends phase boundaries after importing the estimations fixture', async ({
 
   const calendar = page.getByRole('table', { name: 'Calendrier pour novembre 2026' })
   await expect(calendar.locator('td[style*="linear-gradient"]')).not.toHaveCount(0)
-  const lastDurationGuideDay = calendar.getByRole('button', { name: /Modifier la période du 20 novembre 2026/ })
+  const lastDurationGuideDay = calendar.getByRole('button', { name: /^20 novembre 2026, règles/ })
   await expect(lastDurationGuideDay).toHaveAccessibleDescription(/durée indicative, sans observation/)
   await expect(lastDurationGuideDay.locator('xpath=..')).toHaveClass(/has-duration-guide/)
-  const firstFollicularDay = calendar.locator('time[datetime="2026-11-21"]').locator('xpath=..')
+  const firstFollicularDay = calendar.locator('td:has(time[datetime="2026-11-21"])')
   await expect(firstFollicularDay).toHaveAttribute('style', /var\(--phase-follicular\)/)
   await expect(firstFollicularDay).not.toHaveAttribute('style', /--phase-menstrual/)
 

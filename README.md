@@ -3,9 +3,10 @@
 Application web mobile-first de suivi des règles et du cycle menstruel. Le projet
 utilise IndexedDB pour gérer localement les périodes et les réglages, avec des
 sauvegardes JSON versionnées. La saisie, l’accueil, le calendrier et les
-estimations descriptives sont disponibles. Les sauvegardes JSON v1 peuvent être
-exportées et importées depuis les réglages; l’import remplace dates et réglages
-après confirmation.
+estimations descriptives sont disponibles. Les symptômes se notent n’importe quel
+jour, y compris hors règles. Les sauvegardes sont exportées au format JSON v3; les
+versions v1 à v3 peuvent être importées. L’import remplace dates, symptômes et
+réglages après confirmation.
 
 L'objet de ce projet vient du fait que les applications de suivi de menstruations déjà existantent
 sont propriétaires, avec des algorithmes propriétaires et peuvent stocker vos données. Pourquoi pas
@@ -19,7 +20,7 @@ avoir la même application en local et transparante sur les algorithmes ?
 
 Les données restent dans le stockage local de cet appareil et ne sont pas
 synchronisées entre appareils. Depuis **Réglages**, tu peux télécharger une
-sauvegarde JSON v1 ou importer un fichier après en avoir vérifié l’aperçu.
+sauvegarde JSON v3 ou importer un fichier après en avoir vérifié l’aperçu.
 
 ## Développement
 

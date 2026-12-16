@@ -24,14 +24,14 @@ test('enregistre localement un début et le retrouve après rechargement dans le
   const calendar = page.getByRole('table', { name: 'Calendrier pour mars 2025' })
   await expect(
     calendar.getByRole('button', {
-      name: 'Modifier la période du 12 mars 2025 (débutée le 12 mars 2025)',
+      name: '12 mars 2025, règles débutées le 12 mars 2025',
     }),
   ).toBeVisible()
 
   await page.reload()
   await expect(
     calendar.getByRole('button', {
-      name: 'Modifier la période du 12 mars 2025 (débutée le 12 mars 2025)',
+      name: '12 mars 2025, règles débutées le 12 mars 2025',
     }),
   ).toBeVisible()
   const pageWidth = await page.evaluate(() => ({

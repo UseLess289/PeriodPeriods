@@ -7,6 +7,7 @@ import type { CivilDateRange, CyclePhaseName, CyclePhaseRanges } from '../../dom
 import type { PeriodStartEstimate } from '../../domain/forecast/estimate-next-period'
 import { daysBetweenCivilDates, getPeriodDuration, hasDailyObservation } from '../../domain/periods'
 import type { CivilDate, Period } from '../../domain/periods'
+import type { DayLog } from '../../domain/days'
 import { formatCivilDate, formatCivilMonth, getCalendarWeekdays, type Locale } from '../shared/format-civil-date'
 
 const phaseLabels: Record<CyclePhaseName, { fr: string; en: string }> = {
@@ -49,10 +50,13 @@ function phaseDescription(phase: CyclePhaseName, possible: boolean, locale: Loca
 type PeriodCalendarViewProps = {
   readonly locale?: Locale
   periods: Period[]
+  dayLogs: readonly DayLog[]
   estimate: PeriodStartEstimate
   firstDayOfWeek: 0 | 1
   today: CivilDate
   onSaveDates: (dates: CivilDate[]) => Promise<string | null>
+  onSelectDay: (date: CivilDate) => void
+  /** Days after today hold no observation, so they open their period directly. */
   onEditPeriod: (period: Period) => void
 }
 
@@ -103,10 +107,12 @@ const englishSaveErrors = new Map([
 
 export function PeriodCalendarView({
   periods,
+  dayLogs,
   estimate,
   firstDayOfWeek,
   today,
   onSaveDates,
+  onSelectDay,
   onEditPeriod,
   locale = 'fr',
 }: PeriodCalendarViewProps) {
@@ -139,15 +145,6 @@ export function PeriodCalendarView({
       .filter(({ startDate }) => startDate.startsWith(monthStart.slice(0, 7)))
       .map((period) => [period.startDate, period] as const),
   )
-  const tabStopDate =
-    focusedDate &&
-    focusedDate.startsWith(monthStart.slice(0, 7)) &&
-    focusedDate <= today &&
-    !recordedStarts.has(focusedDate)
-      ? focusedDate
-      : isAdding
-        ? getFirstSelectableDate(monthStart, firstDayOfWeek, recordedStarts, today)
-        : null
   const displayedDays = calendarDays.filter((day) => day.inDisplayedMonth)
   const firstDisplayed = displayedDays[0].date
   const lastDisplayed = displayedDays[displayedDays.length - 1].date
@@ -156,19 +153,29 @@ export function PeriodCalendarView({
     .map((period) => ({ period, start: period.startDate, duration: getPeriodDuration(period) }))
     .filter(({ start, duration }) => start >= firstDisplayed || daysBetweenCivilDates(start, firstDisplayed) < duration)
     .sort((left, right) => right.start.localeCompare(left.start))
+  const observedDates = new Set(
+    dayLogs.filter((log) => log.date <= today && hasDailyObservation(log)).map(({ date }) => date),
+  )
   const dayRecords = new Map(
     displayedDays.flatMap(({ date }) => {
       const span = recordedSpans.find(
         ({ start, duration }) => date >= start && daysBetweenCivilDates(start, date) < duration,
       )
       if (!span) return []
-      const dayIndex = daysBetweenCivilDates(span.start, date) + 1
-      const observed =
-        date <= today &&
-        (span.period.dailyLogs?.some((entry) => entry.day === dayIndex && hasDailyObservation(entry)) ?? false)
-      return [[date, { period: span.period, observed }] as const]
+      return [[date, span.period] as const]
     }),
   )
+  const canFocusDate = (date: CivilDate) =>
+    isAdding ? date <= today && !recordedStarts.has(date) : date <= today || recordedStarts.has(date)
+  const defaultTabStop = isAdding
+    ? getFirstSelectableDate(monthStart, firstDayOfWeek, recordedStarts, today)
+    : monthStart === currentMonth
+      ? today
+      : (displayedDays.find(({ date }) => canFocusDate(date) || dayRecords.has(date))?.date ?? null)
+  const tabStopDate =
+    focusedDate?.startsWith(monthStart.slice(0, 7)) && (canFocusDate(focusedDate) || dayRecords.has(focusedDate))
+      ? focusedDate
+      : defaultTabStop
   const phaseRanges = estimate.kind === 'insufficient' ? null : estimateCyclePhaseRanges(periods, estimate, today)
   const availablePhases = cyclePhaseNames.filter(
     (phase) => phaseRanges?.[phase].expected || phaseRanges?.[phase].possible,
@@ -188,16 +195,16 @@ export function PeriodCalendarView({
   }
   const todayLabel = text('Aujourd’hui', 'Today')
   const recordedLabel = text('Début enregistré', 'Recorded period start')
-  const observedLabel = text('Observation quotidienne saisie', 'Daily observation logged')
+  const observedLabel = text('Symptômes ou flux notés', 'Symptoms or flow logged')
   const durationGuideLabel = text(
     'Jour de la durée indicative, sans observation',
     'Duration guide day, no observation logged',
   )
   const centerLabel = text('Date centrale estimée', 'Central estimate')
   const addLabel = text('Ajouter plusieurs débuts', 'Add multiple period starts')
-  const editPeriodHint = text(
-    'Ouvre la période pour modifier sa durée et ses symptômes.',
-    'Open this period to edit its duration and symptoms.',
+  const selectDayHint = text(
+    'Ouvre ce jour pour noter des symptômes ou des règles.',
+    'Open this day to log symptoms or a period.',
   )
   const saveMessage =
     savedCount === 0
@@ -259,7 +266,7 @@ export function PeriodCalendarView({
     if (event.pointerType === 'mouse' || event.button !== 0 || isSaving) return
 
     const target = event.target instanceof Element ? event.target : null
-    const startedOnInteractiveDay = Boolean(target?.closest('.calendar-date-choice, .calendar-period-edit'))
+    const startedOnInteractiveDay = Boolean(target?.closest('.calendar-date-choice, .calendar-day-action'))
     if (
       target?.closest('button, a, input, select, textarea, summary, [role="button"], [contenteditable="true"]') &&
       !startedOnInteractiveDay
@@ -380,7 +387,7 @@ export function PeriodCalendarView({
   function preventDateClickAfterSwipe(event: ReactMouseEvent<HTMLTableElement>) {
     if (!suppressDateChoiceClickRef.current) return
     const target = event.target instanceof Element ? event.target : null
-    if (!target?.closest('.calendar-date-choice, .calendar-period-edit')) return
+    if (!target?.closest('.calendar-date-choice, .calendar-day-action')) return
 
     event.preventDefault()
     event.stopPropagation()
@@ -424,8 +431,8 @@ export function PeriodCalendarView({
   function focusSelectableDate(target: CivilDate, direction: -1 | 1) {
     let date = target
     for (let attempt = 0; attempt < 370; attempt += 1) {
-      if (date > today) return
-      if (!recordedStarts.has(date)) {
+      if (isAdding && date > today) return
+      if (canFocusDate(date) || (!isAdding && dayRecords.has(date))) {
         pendingFocusDate.current = date
         setFocusedDate(date)
         showMonth(`${date.slice(0, 7)}-01`)
@@ -458,7 +465,7 @@ export function PeriodCalendarView({
       const shiftedMonth = shiftCalendarMonth(date, event.key === 'PageUp' ? -1 : 1)
       const shiftedDay = Math.min(Number(date.slice(-2)), getMonthDayCount(shiftedMonth))
       target = `${shiftedMonth.slice(0, 7)}-${shiftedDay.toString().padStart(2, '0')}`
-      if (target > today) {
+      if (target > today && !canFocusDate(target)) {
         target = today
         direction = -1
       }
@@ -525,8 +532,8 @@ export function PeriodCalendarView({
         </ul>
       )}
 
-      <p id="calendar-edit-period-hint" className="visually-hidden">
-        {editPeriodHint}
+      <p id="calendar-day-hint" className="visually-hidden">
+        {selectDayHint}
       </p>
       <div
         className={`calendar-month-viewport${hasChangedMonth ? (monthDirection > 0 ? ' is-entering-next' : ' is-entering-previous') : ''}`}
@@ -562,8 +569,8 @@ export function PeriodCalendarView({
                   const isFuture = day.date > today
                   const isSelected = selectedDates.has(day.date)
                   const record = dayRecords.get(day.date)
-                  const editablePeriod = start ?? record?.period
-                  const hasObservation = record?.observed ?? false
+                  const editablePeriod = start ?? record
+                  const hasObservation = observedDates.has(day.date)
                   const isDurationGuide = Boolean(editablePeriod) && !hasPeriodStart && !hasObservation
                   // Past records take precedence over projections. A future recorded
                   // start can coincide with the independent forecast, so show both.
@@ -640,11 +647,14 @@ export function PeriodCalendarView({
                       : []),
                   ]
                   const phaseDescriptionId = datePhases.length > 0 ? `phase-description-${day.date}` : undefined
-                  const recordDescriptionId = editablePeriod ? `record-description-${day.date}` : undefined
+                  const opensDay = editablePeriod !== undefined || !isFuture
+                  const recordDescriptionId =
+                    opensDay && dateDescriptions.length > 0 ? `record-description-${day.date}` : undefined
                   const calendarDayContents = (
                     <>
                       <span className="calendar-day-number">{dayNumber}</span>
                       <span className="calendar-markers" aria-hidden="true">
+                        {hasObservation && <span className="observation-mark" />}
                         {isForecastRange && <span className="forecast-range-mark" />}
                         {possiblePhases.map(({ phase }) => (
                           <span
@@ -677,7 +687,9 @@ export function PeriodCalendarView({
                       className={[
                         day.inDisplayedMonth ? '' : 'is-outside-month',
                         day.date === today ? 'is-today' : '',
-                        day.inDisplayedMonth && !isFuture && (hasPeriodStart || hasObservation) ? 'has-period-day' : '',
+                        day.inDisplayedMonth && !isFuture && (hasPeriodStart || (record && hasObservation))
+                          ? 'has-period-day'
+                          : '',
                         day.inDisplayedMonth && isDurationGuide ? 'has-duration-guide' : '',
                         day.inDisplayedMonth && isForecastDay ? 'has-estimated-period-day' : '',
                         isFutureStart ? 'is-future-start' : '',
@@ -719,18 +731,32 @@ export function PeriodCalendarView({
                               {isSelected ? '✓' : ''}
                             </span>
                           </button>
-                        ) : editablePeriod ? (
+                        ) : opensDay ? (
                           <button
                             type="button"
-                            className="calendar-period-edit"
-                            aria-label={text(
-                              `Modifier la période du ${dateLabel} (débutée le ${formatCivilDate(editablePeriod.startDate, locale)})`,
-                              `Edit period day ${dateLabel}, starting ${formatCivilDate(editablePeriod.startDate, locale)}`,
-                            )}
-                            aria-describedby={`${recordDescriptionId} calendar-edit-period-hint`}
+                            className="calendar-day-action"
+                            ref={(element) => {
+                              if (element) dateButtons.current.set(day.date, element)
+                              else dateButtons.current.delete(day.date)
+                            }}
+                            aria-label={
+                              editablePeriod
+                                ? text(
+                                    `${dateLabel}, règles débutées le ${formatCivilDate(editablePeriod.startDate, locale)}`,
+                                    `${dateLabel}, period started on ${formatCivilDate(editablePeriod.startDate, locale)}`,
+                                  )
+                                : dateLabel
+                            }
+                            aria-describedby={[recordDescriptionId, phaseDescriptionId, 'calendar-day-hint']
+                              .filter(Boolean)
+                              .join(' ')}
+                            tabIndex={tabStopDate === day.date ? 0 : -1}
+                            onKeyDown={(event) => handleSelectionKeyDown(event, day.date)}
                             onClick={(event) => {
                               event.currentTarget.focus({ preventScroll: true })
-                              onEditPeriod(editablePeriod)
+                              setFocusedDate(day.date)
+                              if (isFuture && editablePeriod) onEditPeriod(editablePeriod)
+                              else onSelectDay(day.date)
                             }}
                           >
                             <time
@@ -798,7 +824,11 @@ export function PeriodCalendarView({
         )}
         <li>
           <span className="period-start-mark" aria-hidden="true" />
-          {text('Début ou observation saisis', 'Logged start or observation')}
+          {text('Début ou jour de règles noté', 'Logged period start or day')}
+        </li>
+        <li>
+          <span className="observation-mark" aria-hidden="true" />
+          {observedLabel}
         </li>
         <li>
           <span className="duration-guide-mark" aria-hidden="true" />

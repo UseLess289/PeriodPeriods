@@ -4,10 +4,17 @@ import type { ReactNode } from 'react'
 import { createPeriodDataStore, DuplicatePeriodStartError } from './data/period-data-store'
 import type { PeriodDataStore } from './data/period-data-store'
 import { estimateNextPeriod } from './domain/forecast/estimate-next-period'
+import { hasDailyObservation } from './domain/periods'
 import type { AppSettings, CivilDate, NewPeriod, Period } from './domain/periods'
+import type { DayLog } from './domain/days'
+import { resolvePeriodDates } from './domain/periods/period-dates'
 import { PeriodCalendarView } from './features/calendar/PeriodCalendarView'
 import { PeriodEntryView } from './features/periods/PeriodEntryView'
-import { PeriodEventDialog } from './features/periods/PeriodEventDialog'
+import { DayActionPanel } from './features/periods/DayActionPanel'
+import { describePeriodIssue } from './features/periods/describe-period-issue'
+import { EventDialog } from './features/periods/EventDialog'
+import { PeriodPanel } from './features/periods/PeriodPanel'
+import { SymptomPanel } from './features/periods/SymptomPanel'
 import { BackupSettingsView } from './features/settings/BackupSettingsView'
 import { AnalysisExportView } from './features/settings/AnalysisExportView'
 import { StatsView } from './features/stats/StatsView'
@@ -17,6 +24,9 @@ type Theme = 'light' | 'dark'
 type ThemePreference = Theme | 'system'
 type Locale = 'fr' | 'en'
 type BackupReminderFrequency = 'off' | 'monthly'
+type EntryScreen =
+  | { kind: 'choose' | 'symptoms'; date: CivilDate }
+  | { kind: 'period'; date: CivilDate; periodId?: string; confirmingDelete?: boolean }
 
 const THEME_STORAGE_KEY = 'periodperiods-theme'
 const LOCALE_STORAGE_KEY = 'periodperiods-locale'
@@ -117,13 +127,14 @@ function App({ store = defaultStore, today: fixedToday }: AppProps) {
   const [backupReminder, setBackupReminder] = useState<BackupReminderFrequency>(getStoredBackupReminder)
   const [nextBackupReminder, setNextBackupReminder] = useState<CivilDate | null>(getStoredNextBackupReminder)
   const [periods, setPeriods] = useState<Period[] | null>(null)
+  const [dayLogs, setDayLogs] = useState<DayLog[]>([])
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
   const saveMessageTimeout = useRef<number | null>(null)
-  const [event, setEvent] = useState<{ startDate: CivilDate; periodId?: string } | null>(null)
+  const [entry, setEntry] = useState<EntryScreen | null>(null)
   const addButton = useRef<HTMLButtonElement>(null)
   const [hasNavigated, setHasNavigated] = useState(false)
   const headingRef = useRef<HTMLHeadingElement>(null)
@@ -226,10 +237,11 @@ function App({ store = defaultStore, today: fixedToday }: AppProps) {
   useEffect(() => {
     let isCurrent = true
 
-    Promise.all([store.getPeriods(), store.getSettings()])
-      .then(([loadedPeriods, loadedSettings]) => {
+    Promise.all([store.getPeriods(), store.getDayLogs(), store.getSettings()])
+      .then(([loadedPeriods, loadedDayLogs, loadedSettings]) => {
         if (!isCurrent) return
         setPeriods(loadedPeriods)
+        setDayLogs(loadedDayLogs)
         setSettings(loadedSettings)
       })
       .catch(() => {
@@ -255,7 +267,7 @@ function App({ store = defaultStore, today: fixedToday }: AppProps) {
     const handlePopState = () => {
       setHasNavigated(true)
       setActiveView(getViewFromLocation())
-      setEvent(null)
+      setEntry(null)
     }
     window.addEventListener('popstate', handlePopState)
     return () => window.removeEventListener('popstate', handlePopState)
@@ -271,17 +283,26 @@ function App({ store = defaultStore, today: fixedToday }: AppProps) {
       window.history.pushState({ view }, '', `${url.pathname}${url.search}${url.hash}`)
       setHasNavigated(true)
       setActiveView(view)
-      setEvent(null)
+      setEntry(null)
     },
     [activeView],
   )
 
-  async function saveEvent(input: NewPeriod): Promise<string | null> {
-    if (input.startDate > today) {
-      return 'Une date future ne peut pas être enregistrée.'
-    }
+  const saveFailed =
+    locale === 'en'
+      ? 'Could not save. Check the details and try again.'
+      : 'L’enregistrement a échoué. Vérifie les données et réessaie.'
+
+  function closeEntry() {
+    setEntry(null)
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) addButton.current?.focus({ preventScroll: true })
+    })
+  }
+
+  async function savePeriod(dates: NewPeriod, period?: Period): Promise<string | null> {
     try {
-      const saved = event?.periodId ? await store.updatePeriod(event.periodId, input) : await store.addPeriod(input)
+      const saved = period ? await store.updatePeriod(period.id, dates) : await store.addPeriod(dates)
       setPeriods((current) =>
         [...(current ?? []).filter(({ id }) => id !== saved.id), saved].sort((left, right) =>
           left.startDate.localeCompare(right.startDate),
@@ -291,14 +312,41 @@ function App({ store = defaultStore, today: fixedToday }: AppProps) {
         locale === 'en' ? 'Period saved on this device.' : 'Période enregistrée sur cet appareil.',
         1000,
       )
+      closeEntry()
       return null
     } catch (error) {
-      if (error instanceof DuplicatePeriodStartError) return 'Un début est déjà enregistré pour cette date.'
-      return 'L’enregistrement a échoué. Vérifie les données et réessaie.'
+      if (error instanceof DuplicatePeriodStartError) {
+        return locale === 'en'
+          ? 'A period start is already recorded for this date.'
+          : 'Un début est déjà enregistré pour cette date.'
+      }
+      return saveFailed
     }
   }
 
-  async function removeEvent(id: string): Promise<string | null> {
+  async function endPeriod(period: Period, endDate: CivilDate): Promise<string | null> {
+    const result = resolvePeriodDates(periods ?? [], { startDate: period.startDate, endDate }, today, period)
+    return 'issue' in result ? describePeriodIssue(result.issue, locale) : savePeriod(result.dates, period)
+  }
+
+  async function saveDayLog(log: DayLog): Promise<string | null> {
+    try {
+      const saved = await store.saveDayLog(log)
+      setDayLogs((current) => [
+        ...current.filter(({ date }) => date !== saved.date),
+        ...(hasDailyObservation(saved) ? [saved] : []),
+      ])
+      updateSaveMessage(
+        locale === 'en' ? 'Symptoms saved on this device.' : 'Symptômes enregistrés sur cet appareil.',
+        1000,
+      )
+      return null
+    } catch {
+      return saveFailed
+    }
+  }
+
+  async function removePeriod(id: string): Promise<string | null> {
     try {
       await store.deletePeriod(id)
       setPeriods((current) => current?.filter((period) => period.id !== id) ?? [])
@@ -306,6 +354,7 @@ function App({ store = defaultStore, today: fixedToday }: AppProps) {
         locale === 'en' ? 'Period deleted from this device.' : 'Période supprimée de cet appareil.',
         3000,
       )
+      closeEntry()
       return null
     } catch {
       return locale === 'en'
@@ -334,8 +383,13 @@ function App({ store = defaultStore, today: fixedToday }: AppProps) {
   }
 
   async function refreshImportedData() {
-    const [loadedPeriods, loadedSettings] = await Promise.all([store.getPeriods(), store.getSettings()])
+    const [loadedPeriods, loadedDayLogs, loadedSettings] = await Promise.all([
+      store.getPeriods(),
+      store.getDayLogs(),
+      store.getSettings(),
+    ])
     setPeriods(loadedPeriods)
+    setDayLogs(loadedDayLogs)
     setSettings(loadedSettings)
     setLoadError(false)
     updateSaveMessage(null)
@@ -449,11 +503,13 @@ function App({ store = defaultStore, today: fixedToday }: AppProps) {
               calendar={
                 <PeriodCalendarView
                   periods={periods}
+                  dayLogs={dayLogs}
                   estimate={estimate!}
                   firstDayOfWeek={settings.firstDayOfWeek}
                   today={today}
                   onSaveDates={savePeriodStarts}
-                  onEditPeriod={({ id, startDate }) => setEvent({ startDate, periodId: id })}
+                  onSelectDay={(date) => setEntry({ kind: 'choose', date })}
+                  onEditPeriod={({ id, startDate }) => setEntry({ kind: 'period', date: startDate, periodId: id })}
                   locale={locale}
                 />
               }
@@ -462,7 +518,7 @@ function App({ store = defaultStore, today: fixedToday }: AppProps) {
           </>
         )}
         {!isLoading && !loadError && periods !== null && view === 'stats' && (
-          <StatsView periods={periods} today={today} locale={locale} />
+          <StatsView periods={periods} dayLogs={dayLogs} today={today} locale={locale} />
         )}
         {!isLoading && !loadError && periods !== null && settings !== null && view === 'settings' && (
           <>
@@ -557,7 +613,7 @@ function App({ store = defaultStore, today: fixedToday }: AppProps) {
               onBackupExported={recordBackupExported}
               locale={locale}
             />
-            <AnalysisExportView periods={periods} today={today} locale={locale} />
+            <AnalysisExportView periods={periods} dayLogs={dayLogs} today={today} locale={locale} />
           </>
         )}
       </>
@@ -591,27 +647,61 @@ function App({ store = defaultStore, today: fixedToday }: AppProps) {
             aria-label={locale === 'en' ? 'Add an event' : 'Ajouter un événement'}
             onClick={(click) => {
               click.currentTarget.focus({ preventScroll: true })
-              setEvent({ startDate: today })
+              setEntry({ kind: 'choose', date: today })
             }}
           >
             <Plus size={24} aria-hidden="true" />
             <span>{locale === 'en' ? 'Add' : 'Ajouter'}</span>
           </button>
-          <PeriodEventDialog
-            open={event !== null}
-            period={periods.find(({ id }) => id === event?.periodId)}
-            today={today}
-            initialStartDate={event?.startDate ?? today}
-            onClose={() => {
-              setEvent(null)
-              requestAnimationFrame(() => {
-                if (document.activeElement === document.body) addButton.current?.focus({ preventScroll: true })
-              })
-            }}
-            onSave={saveEvent}
-            onDelete={removeEvent}
+          <EventDialog
+            open={entry !== null}
+            screen={entry?.kind}
             locale={locale}
-          />
+            onDismiss={() => {
+              if (entry?.kind === 'period' && entry.confirmingDelete) setEntry({ ...entry, confirmingDelete: false })
+              else closeEntry()
+            }}
+          >
+            {entry?.kind === 'choose' && (
+              <DayActionPanel
+                locale={locale}
+                today={today}
+                initialDate={entry.date}
+                periods={periods}
+                onCancel={closeEntry}
+                onLogSymptoms={(date) => setEntry({ kind: 'symptoms', date })}
+                onStartPeriod={(date) => setEntry({ kind: 'period', date })}
+                onEditPeriod={({ id, startDate }) => setEntry({ kind: 'period', date: startDate, periodId: id })}
+                onEndPeriod={endPeriod}
+              />
+            )}
+            {entry?.kind === 'symptoms' && (
+              <SymptomPanel
+                locale={locale}
+                today={today}
+                initialDate={entry.date}
+                periods={periods}
+                dayLogs={dayLogs}
+                onCancel={closeEntry}
+                onSave={saveDayLog}
+                onSaved={closeEntry}
+              />
+            )}
+            {entry?.kind === 'period' && (
+              <PeriodPanel
+                locale={locale}
+                today={today}
+                initialDate={entry.date}
+                period={periods.find(({ id }) => id === entry.periodId)}
+                periods={periods}
+                confirmingDelete={entry.confirmingDelete ?? false}
+                onConfirmingDelete={(confirmingDelete) => setEntry({ ...entry, confirmingDelete })}
+                onCancel={closeEntry}
+                onSave={savePeriod}
+                onDelete={removePeriod}
+              />
+            )}
+          </EventDialog>
         </>
       )}
       <nav className="bottom-nav" aria-label={locale === 'en' ? 'Main navigation' : 'Navigation principale'}>
