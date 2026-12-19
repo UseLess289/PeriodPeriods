@@ -14,7 +14,7 @@ function recordedPeriods(starts: string[], durations: number[] = []): Period[] {
 }
 
 describe('calendar phase ranges', () => {
-  it('builds a central cycle and a wider ovulation range from low-confidence cycle history', () => {
+  it('builds a central cycle and a short ovulation window from low-confidence cycle history', () => {
     const periods = recordedPeriods(['2025-01-01', '2025-01-29', '2025-02-26', '2025-03-26'])
     const estimate = estimateNextPeriod(periods, '2025-03-26')
     expect(estimate.kind).toBe('low-confidence')
@@ -29,15 +29,15 @@ describe('calendar phase ranges', () => {
       },
       follicular: {
         expected: { startDate: '2025-03-31', endDate: '2025-04-08' },
-        possible: { startDate: '2025-03-31', endDate: '2025-04-12' },
+        possible: { startDate: '2025-03-31', endDate: '2025-04-09' },
       },
       ovulatory: {
         expected: { startDate: '2025-04-09', endDate: '2025-04-09' },
-        possible: { startDate: '2025-04-07', endDate: '2025-04-13' },
+        possible: { startDate: '2025-04-08', endDate: '2025-04-10' },
       },
       luteal: {
         expected: { startDate: '2025-04-10', endDate: '2025-04-22' },
-        possible: { startDate: '2025-04-08', endDate: '2025-04-22' },
+        possible: { startDate: '2025-04-09', endDate: '2025-04-22' },
       },
     })
   })
@@ -59,7 +59,7 @@ describe('calendar phase ranges', () => {
     })
     expect(phases?.ovulatory).toEqual({
       expected: { startDate: '2025-07-03', endDate: '2025-07-03' },
-      possible: { startDate: '2025-07-02', endDate: '2025-07-08' },
+      possible: { startDate: '2025-07-02', endDate: '2025-07-04' },
     })
   })
 

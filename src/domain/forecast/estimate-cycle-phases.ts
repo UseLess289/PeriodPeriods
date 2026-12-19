@@ -19,6 +19,9 @@ export type CyclePhaseRanges = Record<
   }
 >
 
+/** Days shown either side of the estimated ovulation day: a 3-day window. */
+const OVULATION_WINDOW_RADIUS = 1
+
 function dateRange(startDate: CivilDate | null, endDate: CivilDate | null): CivilDateRange | null {
   return startDate && endDate && startDate <= endDate ? { startDate, endDate } : null
 }
@@ -57,19 +60,16 @@ export function estimateCyclePhaseRanges(
       : tryAddCivilDays(estimate.predictedStartDate, estimate.uncertaintyDays)
 
   // The central ovulation marker uses the conventional 14-day luteal estimate.
-  // The lighter range combines the cycle-start spread with a 10–16 day luteal span.
+  // The lighter ovulation window stays short: one day either side of that marker,
+  // so it shows a plausible ovulation rather than every day ovulation could fall on.
   const follicularStart = tryAddCivilDays(lastPeriod.startDate, duration)
   const expectedOvulation = tryAddCivilDays(estimate.predictedStartDate, -14)
   const coherentOvulation = follicularStart && expectedOvulation && expectedOvulation > follicularStart
-  const earliestOvulation = earliestNextStart && tryAddCivilDays(earliestNextStart, -16)
-  const latestPossibleOvulation = latestNextStart && tryAddCivilDays(latestNextStart, -10)
   const firstOvulation = follicularStart && tryAddCivilDays(follicularStart, 1)
+  const windowStart = expectedOvulation && tryAddCivilDays(expectedOvulation, -OVULATION_WINDOW_RADIUS)
   const earliestPossibleOvulation =
-    earliestOvulation && firstOvulation
-      ? earliestOvulation < firstOvulation
-        ? firstOvulation
-        : earliestOvulation
-      : null
+    windowStart && firstOvulation ? (windowStart < firstOvulation ? firstOvulation : windowStart) : null
+  const latestPossibleOvulation = expectedOvulation && tryAddCivilDays(expectedOvulation, OVULATION_WINDOW_RADIUS)
   const coherentPossibleOvulation =
     coherentOvulation &&
     earliestPossibleOvulation &&

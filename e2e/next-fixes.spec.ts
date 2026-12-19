@@ -16,7 +16,7 @@ test('blends calculated phases and explains an ovulation day and a future day', 
   const day = (date: string) => calendar.locator(`td:has(time[datetime="${date}"])`)
   const line = (date: string) => day(date).locator('.calendar-phase-line')
   // The day before the ovulation window and its first day meet halfway between both colors.
-  for (const date of ['2025-04-06', '2025-04-07']) {
+  for (const date of ['2025-04-07', '2025-04-08']) {
     await expect(line(date)).toHaveAttribute(
       'style',
       /linear-gradient\(90deg.*var\(--phase-follicular\).*var\(--phase-ovulatory\)/,

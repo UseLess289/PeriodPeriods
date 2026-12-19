@@ -20,7 +20,7 @@ test('blends phase boundaries after importing the estimations fixture', async ({
   // No blend from a recorded period: only calculated phases fade into each other.
   await expect(line('2026-11-21')).toHaveAttribute('style', /var\(--phase-follicular\)/)
   await expect(line('2026-11-21')).not.toHaveAttribute('style', /linear-gradient/)
-  for (const date of ['2026-11-26', '2026-11-27']) {
+  for (const date of ['2026-11-28', '2026-11-29']) {
     await expect(line(date)).toHaveAttribute(
       'style',
       /linear-gradient.*var\(--phase-follicular\).*var\(--phase-ovulatory\)/,

@@ -57,13 +57,13 @@ describe('describeCalendarDay', () => {
     expect(day('2025-04-29').periodState).toBeNull()
   })
 
-  it('shows the whole ovulation window between the two longer phases', () => {
+  it('shows a 3-day ovulation window between the two longer phases', () => {
     const day = describer(history, '2025-04-01')
-    expect(day('2025-04-05').phase).toBe('follicular')
-    expect(day('2025-04-06')).toMatchObject({ phase: 'ovulatory', isOvulationCenter: false })
+    expect(day('2025-04-07').phase).toBe('follicular')
+    expect(day('2025-04-08')).toMatchObject({ phase: 'ovulatory', isOvulationCenter: false })
     expect(day('2025-04-09')).toMatchObject({ phase: 'ovulatory', isOvulationCenter: true })
-    expect(day('2025-04-14').phase).toBe('ovulatory')
-    expect(day('2025-04-15').phase).toBe('luteal')
+    expect(day('2025-04-10').phase).toBe('ovulatory')
+    expect(day('2025-04-11').phase).toBe('luteal')
     expect(day('2025-04-22').phase).toBeNull()
   })
 
