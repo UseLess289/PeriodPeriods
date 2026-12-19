@@ -20,3 +20,14 @@
 **Fichiers concernés :** `src/index.css`, `src/App.tsx`, `src/features/settings/BackupSettingsView.tsx`, `src/features/calendar/PeriodCalendarView.tsx`, composants nouveaux des tickets 04 et 05.
 
 **Tests :** contrôle visuel mobile et ordinateur, axe, parcours au clavier, thème sombre, `prefers-reduced-motion`, défilement et contrôle réel Safari/iPhone. Mesurer avant de conclure à un gain de performance.
+
+## Règle visuelle du calendrier
+
+**Plein = noté, pointillé = estimé.** Une case porte au plus une bande, un trait et un point.
+
+- **Bande :** règles. Pleine pour un début, un jour jusqu'à une fin confirmée ou un jour de règles avec observation ; en pointillés pour les règles estimées et les jours couverts par la durée par défaut.
+- **Trait pointillé rose :** règles possibles si elles arrivent plus tôt ou plus tard que la date estimée.
+- **Traits colorés :** phases calculées. L'ovulation couvre toute sa fenêtre possible ; un cercle pointillé marque sa date centrale. Un dégradé relie deux phases calculées, jamais des règles notées.
+- **Point :** symptômes ou flux notés.
+
+La légende ne liste que les états visibles dans le mois. Toucher un jour, passé ou futur, donne sa signification en texte. L'interprétation d'une date vit dans `src/domain/calendar/describe-calendar-day.ts`.

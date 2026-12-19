@@ -2,62 +2,53 @@ import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { addCivilDays, buildCalendarMonth, shiftCalendarMonth } from '../../domain/dates'
-import { cyclePhaseNames, estimateCyclePhaseRanges } from '../../domain/forecast/estimate-cycle-phases'
-import type { CivilDateRange, CyclePhaseName, CyclePhaseRanges } from '../../domain/forecast/estimate-cycle-phases'
-import type { PeriodStartEstimate } from '../../domain/forecast/estimate-next-period'
-import { daysBetweenCivilDates, getPeriodDuration, hasDailyObservation } from '../../domain/periods'
+import { describeCalendarDay, getObservedDates } from '../../domain/calendar/describe-calendar-day'
+import type { CalendarDayDescription } from '../../domain/calendar/describe-calendar-day'
+import type { CyclePhaseName, CyclePhaseRanges } from '../../domain/forecast/estimate-cycle-phases'
+import { daysBetweenCivilDates, getPeriodDuration } from '../../domain/periods'
 import type { CivilDate, Period } from '../../domain/periods'
 import type { DayLog } from '../../domain/days'
+import { calendarLegendKeys, calendarLegendLabels, describeDayInWords, getCalendarMark } from './calendar-day-text'
+import type { CalendarLegendKey } from './calendar-day-text'
 import { formatCivilDate, formatCivilMonth, getCalendarWeekdays, type Locale } from '../shared/format-civil-date'
 
-const phaseLabels: Record<CyclePhaseName, { fr: string; en: string }> = {
-  menstrual: { fr: 'Règles', en: 'Menstrual' },
-  follicular: { fr: 'Phase folliculaire', en: 'Follicular' },
-  ovulatory: { fr: 'Ovulation', en: 'Ovulation' },
-  luteal: { fr: 'Phase lutéale', en: 'Luteal' },
+/** The phase a neighbouring day blends into. Recorded days never blend: they were entered, not calculated. */
+function linePhase(day: CalendarDayDescription | null): CyclePhaseName | null {
+  if (!day) return null
+  if (day.phase) return day.phase
+  return day.periodState === 'recorded' || day.periodState === 'assumed' || day.periodState === null
+    ? null
+    : 'menstrual'
 }
 
-const estimatedPhaseDescriptions: Record<CyclePhaseName, { fr: string; en: string }> = {
-  menstrual: { fr: 'Règles estimées', en: 'Estimated menstrual phase' },
-  follicular: { fr: 'Phase folliculaire estimée', en: 'Estimated follicular phase' },
-  ovulatory: { fr: 'Pic d’ovulation estimé', en: 'Estimated ovulation peak' },
-  luteal: { fr: 'Phase lutéale estimée', en: 'Estimated luteal phase' },
+function phaseTransition(from: CyclePhaseName, to: CyclePhaseName): string {
+  return `color-mix(in srgb, var(--phase-${from}) 50%, var(--phase-${to}))`
 }
 
-function dateIsInRange(range: CivilDateRange | null, date: CivilDate): boolean {
-  return range !== null && date >= range.startDate && date <= range.endDate
-}
-
-function expectedPhaseAtDate(phaseRanges: CyclePhaseRanges | null, date: CivilDate): CyclePhaseName | null {
-  return cyclePhaseNames.find((phase) => dateIsInRange(phaseRanges?.[phase].expected ?? null, date)) ?? null
-}
-
-function phaseTint(phase: CyclePhaseName): string {
-  return `color-mix(in srgb, var(--phase-${phase}) 24%, var(--color-canvas))`
-}
-
-function phaseTransitionTint(from: CyclePhaseName, to: CyclePhaseName): string {
-  return `color-mix(in srgb, color-mix(in srgb, var(--phase-${from}) 50%, var(--phase-${to}) 50%) 24%, var(--color-canvas))`
-}
-
-function phaseDescription(phase: CyclePhaseName, possible: boolean, locale: Locale): string {
-  const label = phaseLabels[phase][locale]
-  if (possible)
-    return locale === 'en' ? `Possible ${label.toLowerCase()} date` : `Date possible : ${label.toLowerCase()}`
-  return estimatedPhaseDescriptions[phase][locale]
+/** Both days around a calculated change of phase meet halfway between the two colors. */
+function phaseLineBackground(
+  previous: CyclePhaseName | null,
+  phase: CyclePhaseName,
+  next: CyclePhaseName | null,
+): string {
+  const color = `var(--phase-${phase})`
+  const from = previous && previous !== phase ? phaseTransition(previous, phase) : color
+  const to = next && next !== phase ? phaseTransition(phase, next) : color
+  if (from === color && to === color) return color
+  // The blend spans the whole day, unless the phase changes on both sides of it.
+  const stops = from !== color && to !== color ? [from, color, to] : [from, to]
+  return `linear-gradient(90deg, ${stops.join(', ')})`
 }
 
 type PeriodCalendarViewProps = {
   readonly locale?: Locale
   periods: Period[]
   dayLogs: readonly DayLog[]
-  estimate: PeriodStartEstimate
+  phaseRanges: CyclePhaseRanges | null
   firstDayOfWeek: 0 | 1
   today: CivilDate
   onSaveDates: (dates: CivilDate[]) => Promise<string | null>
   onSelectDay: (date: CivilDate) => void
-  /** Days after today hold no observation, so they open their period directly. */
-  onEditPeriod: (period: Period) => void
 }
 
 type MonthSwipeGesture = {
@@ -108,12 +99,11 @@ const englishSaveErrors = new Map([
 export function PeriodCalendarView({
   periods,
   dayLogs,
-  estimate,
+  phaseRanges,
   firstDayOfWeek,
   today,
   onSaveDates,
   onSelectDay,
-  onEditPeriod,
   locale = 'fr',
 }: PeriodCalendarViewProps) {
   const text = (fr: string, en: string) => (locale === 'en' ? en : fr)
@@ -140,51 +130,40 @@ export function PeriodCalendarView({
   const formattedMonthTitle = `${monthTitle[0].toLocaleUpperCase(locale)}${monthTitle.slice(1)}`
   const calendarDays = buildCalendarMonth(monthStart, firstDayOfWeek)
   const recordedStarts = new Set(periods.map(({ startDate }) => startDate))
-  const visibleStarts = new Map(
-    periods
-      .filter(({ startDate }) => startDate.startsWith(monthStart.slice(0, 7)))
-      .map((period) => [period.startDate, period] as const),
-  )
   const displayedDays = calendarDays.filter((day) => day.inDisplayedMonth)
   const firstDisplayed = displayedDays[0].date
   const lastDisplayed = displayedDays[displayedDays.length - 1].date
-  const recordedSpans = periods
-    .filter((period) => period.startDate <= today && period.startDate <= lastDisplayed)
-    .map((period) => ({ period, start: period.startDate, duration: getPeriodDuration(period) }))
-    .filter(({ start, duration }) => start >= firstDisplayed || daysBetweenCivilDates(start, firstDisplayed) < duration)
-    .sort((left, right) => right.start.localeCompare(left.start))
-  const observedDates = new Set(
-    dayLogs.filter((log) => log.date <= today && hasDailyObservation(log)).map(({ date }) => date),
+  // Only periods that can touch this month, plus the last start before it to count cycle days.
+  const previousStart = periods.reduce<CivilDate>(
+    (latest, { startDate }) => (startDate < firstDisplayed && startDate > latest ? startDate : latest),
+    '',
   )
-  const dayRecords = new Map(
-    displayedDays.flatMap(({ date }) => {
-      const span = recordedSpans.find(
-        ({ start, duration }) => date >= start && daysBetweenCivilDates(start, date) < duration,
-      )
-      if (!span) return []
-      return [[date, span.period] as const]
-    }),
+  const nearbyPeriods = periods.filter(
+    (period) =>
+      period.startDate === previousStart ||
+      (period.startDate <= lastDisplayed &&
+        (period.startDate >= firstDisplayed ||
+          daysBetweenCivilDates(period.startDate, firstDisplayed) < getPeriodDuration(period))),
   )
-  const canFocusDate = (date: CivilDate) =>
-    isAdding ? date <= today && !recordedStarts.has(date) : date <= today || recordedStarts.has(date)
+  const observedDates = getObservedDates(dayLogs, today)
+  const dayDescriptions = calendarDays.map(({ date, inDisplayedMonth }) =>
+    inDisplayedMonth ? describeCalendarDay(date, { today, periods: nearbyPeriods, observedDates, phaseRanges }) : null,
+  )
+  const visibleMarks = new Set<CalendarLegendKey>()
+  for (const day of dayDescriptions) {
+    const mark = day ? getCalendarMark(day) : null
+    if (mark) visibleMarks.add(mark)
+    if (day?.hasObservation) visibleMarks.add('observation')
+  }
+  const legendKeys = calendarLegendKeys.filter((key) => visibleMarks.has(key))
+  const canFocusDate = (date: CivilDate) => !isAdding || (date <= today && !recordedStarts.has(date))
   const defaultTabStop = isAdding
     ? getFirstSelectableDate(monthStart, firstDayOfWeek, recordedStarts, today)
     : monthStart === currentMonth
       ? today
-      : (displayedDays.find(({ date }) => canFocusDate(date) || dayRecords.has(date))?.date ?? null)
+      : firstDisplayed
   const tabStopDate =
-    focusedDate?.startsWith(monthStart.slice(0, 7)) && (canFocusDate(focusedDate) || dayRecords.has(focusedDate))
-      ? focusedDate
-      : defaultTabStop
-  const phaseRanges = estimate.kind === 'insufficient' ? null : estimateCyclePhaseRanges(periods, estimate, today)
-  const availablePhases = cyclePhaseNames.filter(
-    (phase) => phaseRanges?.[phase].expected || phaseRanges?.[phase].possible,
-  )
-  const expectedPhaseForCalendarDate = (date: CivilDate, inDisplayedMonth: boolean): CyclePhaseName | null => {
-    if (!phaseRanges || !inDisplayedMonth) return null
-    if (dayRecords.has(date) || (visibleStarts.has(date) && date <= today)) return null
-    return expectedPhaseAtDate(phaseRanges, date)
-  }
+    focusedDate?.startsWith(monthStart.slice(0, 7)) && canFocusDate(focusedDate) ? focusedDate : defaultTabStop
   const orderedSelection = [...selectedDates].sort()
   const weekDays = getCalendarWeekdays(firstDayOfWeek, locale)
   const count = orderedSelection.length
@@ -194,13 +173,6 @@ export function PeriodCalendarView({
     next: text('Mois suivant', 'Next month'),
   }
   const todayLabel = text('Aujourd’hui', 'Today')
-  const recordedLabel = text('Début enregistré', 'Recorded period start')
-  const observedLabel = text('Symptômes ou flux notés', 'Symptoms or flow logged')
-  const durationGuideLabel = text(
-    'Jour de la durée indicative, sans observation',
-    'Duration guide day, no observation logged',
-  )
-  const centerLabel = text('Date centrale estimée', 'Central estimate')
   const addLabel = text('Ajouter plusieurs débuts', 'Add multiple period starts')
   const selectDayHint = text(
     'Ouvre ce jour pour noter des symptômes ou des règles.',
@@ -432,7 +404,7 @@ export function PeriodCalendarView({
     let date = target
     for (let attempt = 0; attempt < 370; attempt += 1) {
       if (isAdding && date > today) return
-      if (canFocusDate(date) || (!isAdding && dayRecords.has(date))) {
+      if (canFocusDate(date)) {
         pendingFocusDate.current = date
         setFocusedDate(date)
         showMonth(`${date.slice(0, 7)}-01`)
@@ -498,7 +470,7 @@ export function PeriodCalendarView({
             {todayLabel}
           </button>
           <div className="calendar-month-context">
-            <p className="section-label">{text('Dates enregistrées', 'Recorded dates')}</p>
+            <p className="section-label">{text('Noté et estimé', 'Logged, estimated')}</p>
             <h2 id="calendar-month-title" aria-live="polite" aria-atomic="true">
               {formattedMonthTitle}
             </h2>
@@ -513,24 +485,6 @@ export function PeriodCalendarView({
           <ChevronRight size={20} aria-hidden="true" />
         </button>
       </div>
-
-      {availablePhases.length > 0 && (
-        <ul
-          className="calendar-legend phase-calendar-legend"
-          aria-label={text('Phases estimées du cycle', 'Estimated cycle phases')}
-        >
-          {availablePhases.map((phase) => (
-            <li key={phase}>
-              <span className={`phase-legend-swatch phase-legend-${phase}`} aria-hidden="true" />
-              {estimatedPhaseDescriptions[phase][locale]}
-            </li>
-          ))}
-          <li>
-            <span className="phase-legend-swatch phase-legend-possible" aria-hidden="true" />
-            {text('Dates possibles', 'Possible dates')}
-          </li>
-        </ul>
-      )}
 
       <p id="calendar-day-hint" className="visually-hidden">
         {selectDayHint}
@@ -563,110 +517,23 @@ export function PeriodCalendarView({
               <tr key={calendarDays[weekIndex * 7].date}>
                 {calendarDays.slice(weekIndex * 7, weekIndex * 7 + 7).map((day, weekdayIndex) => {
                   const dayNumber = Number(day.date.slice(-2))
-                  const start = visibleStarts.get(day.date)
-                  const hasPeriodStart = Boolean(start)
-                  const isFutureStart = hasPeriodStart && day.date > today
                   const isFuture = day.date > today
                   const isSelected = selectedDates.has(day.date)
-                  const record = dayRecords.get(day.date)
-                  const editablePeriod = start ?? record
-                  const hasObservation = observedDates.has(day.date)
-                  const isDurationGuide = Boolean(editablePeriod) && !hasPeriodStart && !hasObservation
-                  // Past records take precedence over projections. A future recorded
-                  // start can coincide with the independent forecast, so show both.
-                  const suppressForecast = Boolean(record) || (hasPeriodStart && day.date <= today)
-                  const isForecastCenter =
-                    !suppressForecast && estimate.kind !== 'insufficient' && day.date === estimate.predictedStartDate
-                  const datePhases: Array<{ phase: CyclePhaseName; possible: boolean }> = []
-                  if (day.inDisplayedMonth && !suppressForecast && phaseRanges) {
-                    for (const phase of cyclePhaseNames) {
-                      const ranges = phaseRanges[phase]
-                      if (dateIsInRange(ranges.expected, day.date)) datePhases.push({ phase, possible: false })
-                      else if (dateIsInRange(ranges.possible, day.date)) datePhases.push({ phase, possible: true })
-                    }
-                  }
-                  const expectedPhases = datePhases.filter(({ possible }) => !possible)
-                  const possiblePhases = datePhases.filter(({ possible }) => possible)
-                  const isOvulationPeak = expectedPhases.some(({ phase }) => phase === 'ovulatory')
-                  const expectedPhase = expectedPhases[0]?.phase ?? null
                   const dayIndex = weekIndex * 7 + weekdayIndex
-                  const previousDay = dayIndex > 0 ? calendarDays[dayIndex - 1] : null
-                  const nextDay = dayIndex < calendarDays.length - 1 ? calendarDays[dayIndex + 1] : null
-                  const previousPhase = previousDay
-                    ? expectedPhaseForCalendarDate(previousDay.date, previousDay.inDisplayedMonth)
+                  const description = dayDescriptions[dayIndex]
+                  const mark = description && getCalendarMark(description)
+                  const previous = dayDescriptions[dayIndex - 1] ?? null
+                  const next = dayDescriptions[dayIndex + 1] ?? null
+                  const isBand = mark === 'recorded' || mark === 'estimated'
+                  const phaseLine = description?.phase
+                    ? {
+                        phase: description.phase,
+                        background: phaseLineBackground(linePhase(previous), description.phase, linePhase(next)),
+                      }
                     : null
-                  const nextPhase = nextDay
-                    ? expectedPhaseForCalendarDate(nextDay.date, nextDay.inDisplayedMonth)
-                    : null
-                  const hasPreviousPhaseTransition = previousPhase !== null && previousPhase !== expectedPhase
-                  const hasNextPhaseTransition = nextPhase !== null && nextPhase !== expectedPhase
-                  const phaseBackground = expectedPhase
-                    ? hasPreviousPhaseTransition && hasNextPhaseTransition
-                      ? `linear-gradient(90deg, ${phaseTransitionTint(previousPhase, expectedPhase)} 0%, ${phaseTint(expectedPhase)} 50%, ${phaseTransitionTint(expectedPhase, nextPhase)} 100%)`
-                      : hasPreviousPhaseTransition
-                        ? `linear-gradient(90deg, ${phaseTransitionTint(previousPhase, expectedPhase)} 0%, ${phaseTint(expectedPhase)} 100%)`
-                        : hasNextPhaseTransition
-                          ? `linear-gradient(90deg, ${phaseTint(expectedPhase)} 0%, ${phaseTransitionTint(expectedPhase, nextPhase)} 100%)`
-                          : undefined
-                    : undefined
-                  const isForecastDay =
-                    !suppressForecast && dateIsInRange(phaseRanges?.menstrual.expected ?? null, day.date)
-                  const isForecastRange =
-                    !suppressForecast &&
-                    estimate.kind === 'range' &&
-                    estimate.earliestStartDate !== estimate.latestStartDate &&
-                    day.date >= estimate.earliestStartDate &&
-                    day.date <= estimate.latestStartDate
-                  const isForecastLowerBound = isForecastRange && day.date === estimate.earliestStartDate
-                  const isForecastUpperBound = isForecastRange && day.date === estimate.latestStartDate
-                  const dateDescriptions = [
-                    ...(hasPeriodStart
-                      ? [
-                          isFutureStart
-                            ? text('Début enregistré pour une date à venir', 'Recorded period start on a future date')
-                            : recordedLabel,
-                        ]
-                      : []),
-                    ...(isForecastLowerBound
-                      ? [text('Borne basse de la plage estimée', 'Earliest date in the estimated range')]
-                      : []),
-                    ...(isForecastUpperBound
-                      ? [text('Borne haute de la plage estimée', 'Latest date in the estimated range')]
-                      : []),
-                    ...(isForecastCenter ? [centerLabel] : []),
-                    ...(hasObservation ? [observedLabel] : []),
-                    ...(isDurationGuide ? [durationGuideLabel] : []),
-                    ...(isForecastDay && !isForecastCenter && !isForecastLowerBound && !isForecastUpperBound
-                      ? [text('Jour de règles estimé', 'Estimated period day')]
-                      : []),
-                    ...(isForecastRange && !isForecastCenter && !isForecastLowerBound && !isForecastUpperBound
-                      ? [text('Dans la plage estimée', 'Within the estimated range')]
-                      : []),
-                    ...(estimate.kind !== 'insufficient' && estimate.isPast && isForecastCenter
-                      ? [text('Estimation passée', 'Past estimate')]
-                      : []),
-                  ]
-                  const phaseDescriptionId = datePhases.length > 0 ? `phase-description-${day.date}` : undefined
-                  const opensDay = editablePeriod !== undefined || !isFuture
-                  const recordDescriptionId =
-                    opensDay && dateDescriptions.length > 0 ? `record-description-${day.date}` : undefined
-                  const calendarDayContents = (
-                    <>
-                      <span className="calendar-day-number">{dayNumber}</span>
-                      <span className="calendar-markers" aria-hidden="true">
-                        {hasObservation && <span className="observation-mark" />}
-                        {isForecastRange && <span className="forecast-range-mark" />}
-                        {possiblePhases.map(({ phase }) => (
-                          <span
-                            key={`possible-${phase}`}
-                            className={`phase-possible-mark phase-possible-mark-${phase}`}
-                          />
-                        ))}
-                        {(isForecastLowerBound || isForecastUpperBound) && <span className="forecast-bound-mark" />}
-                      </span>
-                    </>
-                  )
-                  const unavailableReason = hasPeriodStart
+                  const descriptionParts = description ? describeDayInWords(description, locale) : []
+                  const descriptionId = descriptionParts.length > 0 ? `day-description-${day.date}` : undefined
+                  const unavailableReason = recordedStarts.has(day.date)
                     ? text('début déjà enregistré, non sélectionnable', 'period start already recorded, unavailable')
                     : isFuture
                       ? text('date future, non sélectionnable', 'future date, unavailable')
@@ -676,32 +543,14 @@ export function PeriodCalendarView({
                   return (
                     <td
                       key={day.date}
-                      style={
-                        expectedPhase
-                          ? {
-                              backgroundColor: phaseTint(expectedPhase),
-                              ...(phaseBackground ? { backgroundImage: phaseBackground } : {}),
-                            }
-                          : undefined
-                      }
                       className={[
                         day.inDisplayedMonth ? '' : 'is-outside-month',
                         day.date === today ? 'is-today' : '',
-                        day.inDisplayedMonth && !isFuture && (hasPeriodStart || (record && hasObservation))
-                          ? 'has-period-day'
-                          : '',
-                        day.inDisplayedMonth && isDurationGuide ? 'has-duration-guide' : '',
-                        day.inDisplayedMonth && isForecastDay ? 'has-estimated-period-day' : '',
-                        isFutureStart ? 'is-future-start' : '',
-                        isForecastRange ? 'is-estimated-range' : '',
-                        isForecastCenter ? 'is-estimated-center' : '',
-                        isForecastLowerBound || isForecastUpperBound ? 'is-estimated-bound' : '',
-                        ...expectedPhases.map(({ phase }) => `phase-expected-${phase}`),
-                        ...possiblePhases.map(({ phase }) => `phase-possible-${phase}`),
-                        isOvulationPeak ? 'is-ovulation-peak' : '',
-                        estimate.kind !== 'insufficient' && estimate.isPast && isForecastCenter
-                          ? 'is-estimate-past'
-                          : '',
+                        mark === 'recorded' || mark === 'estimated' || mark === 'possible' ? `is-period-${mark}` : '',
+                        isBand && !(previous && getCalendarMark(previous) === mark) ? 'is-band-start' : '',
+                        isBand && !(next && getCalendarMark(next) === mark) ? 'is-band-end' : '',
+                        mark === 'recorded' && isFuture ? 'is-future-start' : '',
+                        description?.isOvulationCenter ? 'is-ovulation-center' : '',
                         isAdding && isSelected ? 'is-selected-for-addition' : '',
                       ]
                         .filter(Boolean)
@@ -722,7 +571,7 @@ export function PeriodCalendarView({
                             disabled={Boolean(unavailableReason)}
                             tabIndex={tabStopDate === day.date ? 0 : -1}
                             aria-current={day.date === today ? 'date' : undefined}
-                            aria-describedby={recordDescriptionId ?? phaseDescriptionId}
+                            aria-describedby={descriptionId}
                             onClick={() => toggleDate(day.date)}
                             onKeyDown={(event) => handleSelectionKeyDown(event, day.date)}
                           >
@@ -731,7 +580,7 @@ export function PeriodCalendarView({
                               {isSelected ? '✓' : ''}
                             </span>
                           </button>
-                        ) : opensDay ? (
+                        ) : (
                           <button
                             type="button"
                             className="calendar-day-action"
@@ -740,61 +589,43 @@ export function PeriodCalendarView({
                               else dateButtons.current.delete(day.date)
                             }}
                             aria-label={
-                              editablePeriod
+                              description.period
                                 ? text(
-                                    `${dateLabel}, règles débutées le ${formatCivilDate(editablePeriod.startDate, locale)}`,
-                                    `${dateLabel}, period started on ${formatCivilDate(editablePeriod.startDate, locale)}`,
+                                    `${dateLabel}, règles débutées le ${formatCivilDate(description.period.startDate, locale)}`,
+                                    `${dateLabel}, period started on ${formatCivilDate(description.period.startDate, locale)}`,
                                   )
                                 : dateLabel
                             }
-                            aria-describedby={[recordDescriptionId, phaseDescriptionId, 'calendar-day-hint']
-                              .filter(Boolean)
-                              .join(' ')}
+                            aria-describedby={
+                              [descriptionId, isFuture ? undefined : 'calendar-day-hint'].filter(Boolean).join(' ') ||
+                              undefined
+                            }
                             tabIndex={tabStopDate === day.date ? 0 : -1}
                             onKeyDown={(event) => handleSelectionKeyDown(event, day.date)}
                             onClick={(event) => {
                               event.currentTarget.focus({ preventScroll: true })
                               setFocusedDate(day.date)
-                              if (isFuture && editablePeriod) onEditPeriod(editablePeriod)
-                              else onSelectDay(day.date)
+                              onSelectDay(day.date)
                             }}
                           >
-                            <time
-                              dateTime={day.date}
-                              aria-current={day.date === today ? 'date' : undefined}
-                              aria-label={
-                                isFutureStart ? `${dateDescriptions[0]} ${text('le', 'on')} ${dateLabel}` : undefined
-                              }
-                            >
-                              {calendarDayContents}
+                            <time dateTime={day.date} aria-current={day.date === today ? 'date' : undefined}>
+                              <span className="calendar-day-number">{dayNumber}</span>
+                              <span className="calendar-markers" aria-hidden="true">
+                                {description.hasObservation && <span className="observation-mark" />}
+                              </span>
                             </time>
                           </button>
-                        ) : (
-                          <time
-                            dateTime={day.date}
-                            aria-current={day.date === today ? 'date' : undefined}
-                            aria-describedby={phaseDescriptionId}
-                            aria-label={
-                              dateDescriptions.length > 0
-                                ? locale === 'en'
-                                  ? `${dateLabel}: ${new Intl.ListFormat('en-US').format(dateDescriptions)}`
-                                  : `${dateDescriptions.join(' et ')} le ${dateLabel}`
-                                : dateLabel
-                            }
-                          >
-                            {calendarDayContents}
-                          </time>
                         ))}
-                      {day.inDisplayedMonth && phaseDescriptionId && (
-                        <span id={phaseDescriptionId} className="visually-hidden">
-                          {datePhases
-                            .map(({ phase, possible }) => phaseDescription(phase, possible, locale))
-                            .join('; ')}
-                        </span>
+                      {phaseLine && (
+                        <span
+                          className={`calendar-phase-line calendar-phase-line-${phaseLine.phase}`}
+                          style={{ background: phaseLine.background }}
+                          aria-hidden="true"
+                        />
                       )}
-                      {day.inDisplayedMonth && recordDescriptionId && (
-                        <span id={recordDescriptionId} className="visually-hidden">
-                          {dateDescriptions.join('. ')}
+                      {descriptionId && (
+                        <span id={descriptionId} className="visually-hidden">
+                          {descriptionParts.join('. ')}
                         </span>
                       )}
                     </td>
@@ -815,52 +646,18 @@ export function PeriodCalendarView({
         {saveMessage}
       </p>
 
-      <ul className="calendar-legend" aria-label={text('Légende du calendrier', 'Calendar legend')}>
-        {today.slice(0, 7) === monthStart.slice(0, 7) && (
-          <li>
-            <span className="calendar-today-mark" aria-hidden="true" />
-            {todayLabel}
-          </li>
-        )}
-        <li>
-          <span className="period-start-mark" aria-hidden="true" />
-          {text('Début ou jour de règles noté', 'Logged period start or day')}
-        </li>
-        <li>
-          <span className="observation-mark" aria-hidden="true" />
-          {observedLabel}
-        </li>
-        <li>
-          <span className="duration-guide-mark" aria-hidden="true" />
-          {text('Durée indicative (5 jours par défaut)', 'Duration guide (5 days by default)')}
-        </li>
-        {estimate.kind === 'range' && estimate.earliestStartDate !== estimate.latestStartDate && (
-          <>
-            <li>
-              <span className="forecast-range-mark" aria-hidden="true" />
-              {text('Plage estimée', 'Estimated range')}
+      {legendKeys.length > 0 && (
+        <ul className="calendar-legend" aria-label={text('Légende du calendrier', 'Calendar legend')}>
+          {legendKeys.map((key) => (
+            <li key={key}>
+              <span className={`calendar-legend-mark calendar-legend-${key}`} aria-hidden="true" />
+              {calendarLegendLabels[key][locale]}
             </li>
-            <li>
-              <span className="forecast-bound-mark" aria-hidden="true" />
-              {text('Bornes basse et haute', 'Earliest and latest dates')}
-            </li>
-          </>
-        )}
-        {estimate.kind !== 'insufficient' && (
-          <li>
-            <span className="forecast-center-mark" aria-hidden="true" />
-            {text('Règles estimées', 'Estimated period')}
-          </li>
-        )}
-        {phaseRanges?.ovulatory.expected && (
-          <li>
-            <span className="ovulation-peak-mark" aria-hidden="true" />
-            {text('Pic d’ovulation estimé', 'Estimated ovulation peak')}
-          </li>
-        )}
-      </ul>
+          ))}
+        </ul>
+      )}
 
-      {visibleStarts.size === 0 && !isAdding && (
+      {!periods.some(({ startDate }) => startDate.startsWith(monthStart.slice(0, 7))) && !isAdding && (
         <div className="calendar-empty-note">
           <p>{text('Aucune date de début enregistrée pour ce mois.', 'No period starts recorded for this month.')}</p>
         </div>

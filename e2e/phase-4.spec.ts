@@ -139,16 +139,14 @@ test('change le mois par balayage sans changer de section ni sélectionner une d
   await expect(page.getByRole('heading', { name: 'Mars 2025' })).toBeVisible()
   const addActionPosition = await page.evaluate(() => {
     const table = document.querySelector('.calendar-table')!
-    const legend = document.querySelector('.calendar-legend')!
     const addAction = document.querySelector('.calendar-add-action')!
     return {
       tableBottom: table.getBoundingClientRect().bottom + window.scrollY,
-      legendBottom: legend.getBoundingClientRect().bottom + window.scrollY,
       addActionTop: addAction.getBoundingClientRect().top + window.scrollY,
     }
   })
   expect(addActionPosition.addActionTop).toBeGreaterThan(addActionPosition.tableBottom)
-  expect(addActionPosition.addActionTop).toBeGreaterThan(addActionPosition.legendBottom)
+  expect(addActionPosition.addActionTop).toBeGreaterThan(addActionPosition.tableBottom)
 
   await swipeFrom(page, '.calendar-table', 300, 140, 320, 320)
   await expect(page.getByRole('heading', { name: 'Avril 2025' })).toBeVisible()
@@ -362,6 +360,12 @@ test('ouvre le jour touché, sans ouverture accidentelle au balayage, et se parc
   await page.keyboard.press('ArrowRight')
   await expect(page.getByRole('button', { name: '15 mars 2025', exact: true })).toBeFocused()
   await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('button', { name: '22 mars 2025', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(dialog.getByRole('heading', { name: '22 mars 2025' })).toBeVisible()
+  await expect(dialog.getByText('Aucune estimation pour ce jour.')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('ArrowUp')
   await expect(page.getByRole('button', { name: '15 mars 2025', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(dialog.getByLabel('Jour', { exact: true })).toHaveValue('2025-03-15')

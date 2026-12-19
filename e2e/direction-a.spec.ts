@@ -32,13 +32,13 @@ test('keeps estimate context, logging, and calendar markers clear on mobile', as
   }
 
   const calendarLegend = page.getByRole('list', { name: 'Légende du calendrier' })
-  await expect(calendarLegend).toContainText('Aujourd’hui')
+  await expect(calendarLegend).toContainText('Règles notées')
   await page.getByRole('button', { name: 'Mois suivant' }).click()
   const calendar = page.getByRole('table', { name: 'Calendrier pour avril 2025' })
-  await expect(calendar.getByLabel(/Date centrale estimée le/)).toBeVisible()
-  await expect(calendarLegend).not.toContainText('Aujourd’hui')
-  await expect(calendarLegend).toContainText('Plage estimée')
-  await expect(calendarLegend).toContainText('Bornes basse et haute')
+  await expect(calendar.locator('.is-period-estimated')).toHaveCount(5)
+  await expect(calendarLegend).not.toContainText('Règles notées')
+  await expect(calendarLegend).toContainText('Règles estimées')
+  await expect(calendarLegend).toContainText('Règles possibles')
 
   const pageWidth = await page.evaluate(() => ({
     viewport: document.documentElement.clientWidth,

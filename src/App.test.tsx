@@ -65,8 +65,8 @@ describe('PeriodPeriods app', () => {
       }),
     ).toBeInTheDocument()
     expect(
-      within(calendar).getByLabelText('Début enregistré pour une date à venir le 25 mars 2025'),
-    ).toBeInTheDocument()
+      within(calendar).getByRole('button', { name: /^25 mars 2025, règles débutées/ }),
+    ).toHaveAccessibleDescription(/Début enregistré pour une date à venir/)
     expect(within(calendar).getAllByRole('columnheader')[0]).toHaveAccessibleName('dimanche')
   })
 
@@ -146,7 +146,9 @@ describe('PeriodPeriods app', () => {
 
     await user.click(screen.getByRole('button', { name: 'Mois suivant' }))
     const calendar = screen.getByRole('table', { name: 'Calendrier pour avril 2025' })
-    expect(within(calendar).getByLabelText('Date centrale estimée le 23 avril 2025')).toBeInTheDocument()
+    expect(within(calendar).getByRole('button', { name: '23 avril 2025' })).toHaveAccessibleDescription(
+      /Règles estimées/,
+    )
   })
 
   it('explains why an estimate is not available with fewer than three intervals', async () => {
@@ -241,9 +243,12 @@ describe('PeriodPeriods app', () => {
 
     await user.click(screen.getByRole('button', { name: 'Mois suivant' }))
     const calendar = screen.getByRole('table', { name: 'Calendrier pour septembre 2025' })
-    expect(within(calendar).getByLabelText('Borne basse de la plage estimée le 24 septembre 2025')).toBeInTheDocument()
-    expect(within(calendar).getByLabelText('Date centrale estimée le 26 septembre 2025')).toBeInTheDocument()
-    expect(within(calendar).getByLabelText('Borne haute de la plage estimée le 28 septembre 2025')).toBeInTheDocument()
+    expect(within(calendar).getByRole('button', { name: '24 septembre 2025' })).toHaveAccessibleDescription(
+      /plus tôt que prévu/,
+    )
+    expect(within(calendar).getByRole('button', { name: '26 septembre 2025' })).toHaveAccessibleDescription(
+      /Règles estimées/,
+    )
   })
 
   it('keeps a passed estimate visible without shifting it forward', async () => {

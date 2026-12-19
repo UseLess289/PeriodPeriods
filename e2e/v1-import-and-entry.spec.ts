@@ -54,7 +54,7 @@ test('note un symptôme hors règles et le retrouve au calendrier, en statistiqu
   await page.reload()
   await expect(day).toHaveAccessibleDescription(/Symptômes ou flux notés/)
   await expect(page.locator('td:has(time[datetime="2025-03-18"]) .observation-mark')).toBeVisible()
-  await expect(page.locator('td:has(time[datetime="2025-03-18"])')).not.toHaveClass(/has-period-day/)
+  await expect(page.locator('td:has(time[datetime="2025-03-18"])')).not.toHaveClass(/is-period-/)
 
   await page.getByRole('button', { name: 'Statistiques' }).click()
   await page.getByLabel('Afficher').selectOption('fatigueIntensity')
@@ -75,9 +75,13 @@ test('termine les règles en un geste et refuse un chevauchement', async ({ page
   await page.goto('/')
   let dialog = await openPeriodForm(page, '2025-03-10')
   await dialog.getByRole('button', { name: 'Enregistrer' }).click()
+  const secondDay = page.locator('td:has(time[datetime="2025-03-11"])')
+  await expect(secondDay).toHaveClass(/is-period-estimated/)
   await page.getByRole('button', { name: '12 mars 2025, règles débutées le 10 mars 2025' }).click()
+  await expect(dialog.locator('.day-summary')).toHaveText('Jour 3 des règles · Durée supposée, dernier jour non noté')
   await dialog.getByRole('button', { name: /Dernier jour des règles/ }).click()
   await expect(dialog).toBeHidden()
+  await expect(secondDay).toHaveClass(/is-period-recorded/)
   await expect(page.getByRole('button', { name: '13 mars 2025', exact: true })).toBeVisible()
 
   dialog = await openPeriodForm(page, '2025-03-08')

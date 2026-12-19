@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { ReactNode } from 'react'
 import { createPeriodDataStore, DuplicatePeriodStartError } from './data/period-data-store'
 import type { PeriodDataStore } from './data/period-data-store'
+import { estimateCyclePhaseRanges } from './domain/forecast/estimate-cycle-phases'
 import { estimateNextPeriod } from './domain/forecast/estimate-next-period'
 import { hasDailyObservation } from './domain/periods'
 import type { AppSettings, CivilDate, NewPeriod, Period } from './domain/periods'
@@ -426,6 +427,8 @@ function App({ store = defaultStore, today: fixedToday }: AppProps) {
 
   const isDataReady = periods !== null && settings !== null
   const estimate = isDataReady ? estimateNextPeriod(periods, today) : null
+  const phaseRanges =
+    periods && estimate && estimate.kind !== 'insufficient' ? estimateCyclePhaseRanges(periods, estimate, today) : null
   const backupReminderDue =
     backupReminder === 'monthly' &&
     nextBackupReminder !== null &&
@@ -504,12 +507,11 @@ function App({ store = defaultStore, today: fixedToday }: AppProps) {
                 <PeriodCalendarView
                   periods={periods}
                   dayLogs={dayLogs}
-                  estimate={estimate!}
+                  phaseRanges={phaseRanges}
                   firstDayOfWeek={settings.firstDayOfWeek}
                   today={today}
                   onSaveDates={savePeriodStarts}
                   onSelectDay={(date) => setEntry({ kind: 'choose', date })}
-                  onEditPeriod={({ id, startDate }) => setEntry({ kind: 'period', date: startDate, periodId: id })}
                   locale={locale}
                 />
               }
@@ -668,6 +670,8 @@ function App({ store = defaultStore, today: fixedToday }: AppProps) {
                 today={today}
                 initialDate={entry.date}
                 periods={periods}
+                dayLogs={dayLogs}
+                phaseRanges={phaseRanges}
                 onCancel={closeEntry}
                 onLogSymptoms={(date) => setEntry({ kind: 'symptoms', date })}
                 onStartPeriod={(date) => setEntry({ kind: 'period', date })}

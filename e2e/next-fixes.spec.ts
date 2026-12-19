@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { recordStart } from './record-start'
 
-test('shows blended phase colors and dotted possible-date markers in the calendar', async ({ page }) => {
+test('blends calculated phases and explains an ovulation day and a future day', async ({ page }) => {
   await page.clock.install({ time: new Date('2025-03-26T12:00:00.000Z') })
   await page.goto('/')
 
@@ -13,31 +13,33 @@ test('shows blended phase colors and dotted possible-date markers in the calenda
   const calendar = page.getByRole('table', { name: 'Calendrier pour avril 2025' })
   await expect(calendar).toBeVisible()
 
-  const ovulation = calendar.locator('time[datetime="2025-04-09"]')
-  await expect(ovulation).toHaveAttribute('aria-describedby', 'phase-description-2025-04-09')
-  await expect(page.locator('#phase-description-2025-04-09')).toContainText('Pic d’ovulation estimé')
-  await expect(page.locator('#phase-description-2025-04-09')).toContainText('phase folliculaire')
-  await expect(page.locator('#phase-description-2025-04-09')).toContainText('phase lutéale')
-  await expect(ovulation.locator('xpath=..')).toHaveClass(/phase-expected-ovulatory/)
-  await expect(ovulation.locator('xpath=..')).toHaveClass(/is-ovulation-peak/)
-  await expect(ovulation.locator('xpath=..')).toHaveAttribute('style', /linear-gradient\(90deg/)
+  const day = (date: string) => calendar.locator(`td:has(time[datetime="${date}"])`)
+  const line = (date: string) => day(date).locator('.calendar-phase-line')
+  // The day before the ovulation window and its first day meet halfway between both colors.
+  for (const date of ['2025-04-06', '2025-04-07']) {
+    await expect(line(date)).toHaveAttribute(
+      'style',
+      /linear-gradient\(90deg.*var\(--phase-follicular\).*var\(--phase-ovulatory\)/,
+    )
+  }
+  await expect(line('2025-04-09')).not.toHaveAttribute('style', /linear-gradient/)
+  await expect(day('2025-04-09')).toHaveClass(/is-ovulation-center/)
 
-  const possibleOvulation = calendar.locator('time[datetime="2025-04-07"]')
-  await expect(possibleOvulation).toHaveAttribute('aria-describedby', 'phase-description-2025-04-07')
-  await expect(page.locator('#phase-description-2025-04-07')).toHaveText(
-    'Phase folliculaire estimée; Date possible : ovulation',
-  )
-  await expect(possibleOvulation.locator('xpath=..')).toHaveClass(/phase-possible-ovulatory/)
-  await expect(possibleOvulation.locator('xpath=..').locator('.phase-possible-mark-ovulatory')).toHaveCSS(
-    'border-style',
-    'dotted',
-  )
+  const legend = page.getByRole('list', { name: 'Légende du calendrier' })
+  await expect(legend.getByText('Ovulation estimée')).toHaveCount(1)
+  await expect(page.getByRole('list', { name: 'Phases estimées du cycle' })).toHaveCount(0)
 
-  const phaseLegend = page.getByRole('list', { name: 'Phases estimées du cycle' })
-  await expect(phaseLegend.getByRole('listitem')).toHaveCount(5)
-  await expect(phaseLegend).toContainText('Dates possibles')
-  const calendarLegend = page.getByRole('list', { name: 'Légende du calendrier' })
-  await expect(calendarLegend).toContainText('Pic d’ovulation estimé')
+  await day('2025-04-09').getByRole('button').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('heading', { name: '9 avril 2025' })).toBeVisible()
+  await expect(dialog.locator('.day-summary')).toHaveText(
+    'Jour 15 du cycle · Ovulation estimée, calculée à partir de tes dates',
+  )
+  await expect(dialog.locator('input')).toHaveCount(0)
+  await expect(dialog.getByRole('button')).toHaveCount(1)
+  await dialog.getByRole('button', { name: 'Fermer' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(day('2025-04-09').getByRole('button')).toBeFocused()
 })
 
 test('uses equal-width bottom navigation and shows Add only on Home', async ({ page }) => {

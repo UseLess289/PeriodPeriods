@@ -14,21 +14,28 @@ test('blends phase boundaries after importing the estimations fixture', async ({
   await page.getByRole('button', { name: 'Accueil' }).click()
 
   const calendar = page.getByRole('table', { name: 'Calendrier pour novembre 2026' })
-  await expect(calendar.locator('td[style*="linear-gradient"]')).not.toHaveCount(0)
-  const lastDurationGuideDay = calendar.getByRole('button', { name: /^20 novembre 2026, règles/ })
-  await expect(lastDurationGuideDay).toHaveAccessibleDescription(/durée indicative, sans observation/)
-  await expect(lastDurationGuideDay.locator('xpath=..')).toHaveClass(/has-duration-guide/)
-  const firstFollicularDay = calendar.locator('td:has(time[datetime="2026-11-21"])')
-  await expect(firstFollicularDay).toHaveAttribute('style', /var\(--phase-follicular\)/)
-  await expect(firstFollicularDay).not.toHaveAttribute('style', /--phase-menstrual/)
+  const cell = (date: string) => calendar.locator(`td:has(time[datetime="${date}"])`)
+  const line = (date: string) => cell(date).locator('.calendar-phase-line')
+  await expect(cell('2026-11-20')).toHaveClass(/is-period-estimated/)
+  // No blend from a recorded period: only calculated phases fade into each other.
+  await expect(line('2026-11-21')).toHaveAttribute('style', /var\(--phase-follicular\)/)
+  await expect(line('2026-11-21')).not.toHaveAttribute('style', /linear-gradient/)
+  for (const date of ['2026-11-26', '2026-11-27']) {
+    await expect(line(date)).toHaveAttribute(
+      'style',
+      /linear-gradient.*var\(--phase-follicular\).*var\(--phase-ovulatory\)/,
+    )
+  }
 
-  const finalFollicularDay = calendar.locator('time[datetime="2026-11-29"]').locator('xpath=..')
-  const firstOvulatoryDay = calendar.locator('time[datetime="2026-11-30"]').locator('xpath=..')
-  await expect(finalFollicularDay).toHaveAttribute('style', /var\(--phase-follicular\).*var\(--phase-ovulatory\)/)
-  await expect(firstOvulatoryDay).toHaveAttribute('style', /var\(--phase-follicular\).*var\(--phase-ovulatory\)/)
+  await page.getByRole('button', { name: 'Mois suivant' }).click()
+  const december = page.getByRole('table', { name: 'Calendrier pour décembre 2026' })
+  await expect(december.locator('td:has(time[datetime="2026-12-12"]) .calendar-phase-line')).toHaveAttribute(
+    'style',
+    /linear-gradient.*var\(--phase-luteal\).*var\(--phase-menstrual\)/,
+  )
 })
 
-test('keeps a recorded start pink and still colors a forecast that coincides with a future recorded start', async ({
+test('outlines a future recorded start instead of the forecast it coincides with, and lets it be edited', async ({
   page,
 }) => {
   await page.clock.install({ time: new Date('2026-11-25T12:00:00.000Z') })
@@ -43,22 +50,22 @@ test('keeps a recorded start pink and still colors a forecast that coincides wit
 
   const november = page.getByRole('table', { name: 'Calendrier pour novembre 2026' })
   const recordedStart = november.locator('time[datetime="2026-11-25"]').locator('xpath=../..')
-  await expect(recordedStart).toHaveClass(/has-period-day/)
-  await expect(recordedStart).not.toHaveClass(/has-estimated-period-day/)
+  await expect(recordedStart).toHaveClass(/is-period-recorded/)
+  await expect(recordedStart).not.toHaveClass(/is-period-estimated/)
 
   await page.getByRole('button', { name: 'Mois suivant' }).click()
   const december = page.getByRole('table', { name: 'Calendrier pour décembre 2026' })
   const predictedAndRecordedStart = december.locator('time[datetime="2026-12-25"]').locator('xpath=../..')
   await expect(predictedAndRecordedStart).toHaveClass(/is-future-start/)
-  await expect(predictedAndRecordedStart).toHaveClass(/is-estimated-center/)
-  await expect(predictedAndRecordedStart).toHaveClass(/has-estimated-period-day/)
-  await expect(predictedAndRecordedStart).toHaveClass(/phase-expected-menstrual/)
-  await expect(predictedAndRecordedStart).toHaveAttribute('style', /var\(--phase-menstrual\)/)
+  await expect(predictedAndRecordedStart).not.toHaveClass(/is-period-estimated/)
+  await predictedAndRecordedStart.getByRole('button').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.locator('.day-summary')).toContainText('Début enregistré pour une date à venir')
+  await dialog.getByRole('button', { name: /Modifier ces règles/ }).click()
+  await expect(dialog.getByLabel('Premier jour')).toHaveValue('2026-12-25')
 })
 
-test('shows all default-duration days as a light menstrual guide without calling them observations', async ({
-  page,
-}) => {
+test('draws default-duration days as an estimate, unlike the recorded start', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-11-25T12:00:00.000Z') })
   await page.setViewportSize({ width: 1440, height: 1000 })
   await page.goto('/')
@@ -74,17 +81,17 @@ test('shows all default-duration days as a light menstrual guide without calling
   const startCell = calendar.locator('td:has(time[datetime="2026-11-25"])')
   const firstGuideCell = calendar.locator('td:has(time[datetime="2026-11-26"])')
 
-  await expect(startCell).toHaveClass(/has-period-day/)
-  await expect(firstGuideCell).toHaveClass(/has-duration-guide/)
-  await expect(firstGuideCell.getByRole('button')).toHaveAccessibleDescription(/durée indicative, sans observation/)
+  await expect(startCell).toHaveClass(/is-period-recorded/)
+  await expect(firstGuideCell).toHaveClass(/is-period-estimated/)
+  await expect(firstGuideCell.getByRole('button')).toHaveAccessibleDescription(/Durée supposée, dernier jour non noté/)
   const [startColor, guideColor] = await Promise.all([
-    startCell.evaluate((element) => getComputedStyle(element).backgroundColor),
-    firstGuideCell.evaluate((element) => getComputedStyle(element).backgroundColor),
+    startCell.evaluate((element) => getComputedStyle(element, '::before').backgroundColor),
+    firstGuideCell.evaluate((element) => getComputedStyle(element, '::before').backgroundColor),
   ])
   expect(guideColor).not.toBe('rgba(0, 0, 0, 0)')
   expect(guideColor).not.toBe(startColor)
 
   for (const date of ['2026-11-27', '2026-11-28', '2026-11-29']) {
-    await expect(calendar.locator(`td:has(time[datetime="${date}"])`)).toHaveClass(/has-duration-guide/)
+    await expect(calendar.locator(`td:has(time[datetime="${date}"])`)).toHaveClass(/is-period-estimated/)
   }
 })

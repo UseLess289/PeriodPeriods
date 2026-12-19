@@ -215,19 +215,18 @@ test('highlights actual observations, not unlogged duration days or future logs,
   await page.getByRole('button', { name: 'Remplacer les données actuelles' }).click()
   await expect(page.getByText(/Sauvegarde importée/)).toBeVisible()
   await page.getByRole('button', { name: 'Accueil' }).click()
-  for (const day of [3, 9, 13, 20]) {
-    await expect(
-      page.getByRole('button', { name: new RegExp(`^${day} mars 2025, règles`) }),
-    ).toHaveAccessibleDescription(/durée indicative, sans observation/)
-  }
+  const day = (number: number) => page.getByRole('button', { name: new RegExp(`^${number} mars 2025, règles`) })
+  // Only the period without an end relies on the default duration.
+  await expect(day(9)).toHaveAccessibleDescription(/Durée supposée, dernier jour non noté/)
+  for (const number of [3, 13, 20]) await expect(day(number)).toHaveAccessibleDescription(/Règles notées/)
   const observed = page.getByRole('button', { name: /^19 mars 2025, règles/ })
   await expect(observed).toHaveAccessibleDescription(/Symptômes ou flux notés/)
   const futureDurationGuide = page.getByRole('button', { name: /^21 mars 2025, règles/ })
-  await expect(futureDurationGuide).toHaveAccessibleDescription(/durée indicative, sans observation/)
+  await expect(futureDurationGuide).toHaveAccessibleDescription(/Jour à venir, selon la durée enregistrée/)
   await expect(futureDurationGuide).not.toHaveAccessibleDescription(/Symptômes ou flux notés/)
-  await expect(page.locator('.has-duration-guide')).not.toHaveCount(0)
-  await expect(page.locator('.is-ovulation-peak, .phase-possible-ovulatory')).toHaveCount(0)
-  await expect(page.getByRole('list', { name: 'Phases estimées du cycle' })).not.toContainText(/ovulation/i)
+  await expect(page.locator('.is-period-estimated')).not.toHaveCount(0)
+  await expect(page.locator('.is-ovulation-center, .calendar-phase-line-ovulatory')).toHaveCount(0)
+  await expect(page.getByRole('list', { name: 'Légende du calendrier' })).not.toContainText(/ovulation/i)
 
   await page.getByRole('button', { name: 'Statistiques' }).click()
   await expect(page.getByRole('cell', { name: 'Jour 4 : Date à venir, non comptée' }).first()).toBeVisible()
@@ -272,7 +271,7 @@ test('restores and re-exports a huge duration while keeping Home and Statistics 
   await expect(page.getByText(/Sauvegarde importée/)).toBeVisible()
   await page.getByRole('button', { name: 'Accueil' }).click()
   await expect(page.getByRole('table', { name: 'Calendrier pour mars 2025' })).toBeVisible()
-  await expect(page.getByRole('list', { name: 'Phases estimées du cycle' })).toHaveCount(0)
+  await expect(page.locator('.calendar-phase-line, .is-period-possible')).toHaveCount(0)
   await page.getByRole('button', { name: 'Statistiques' }).click()
   const table = page.getByRole('table')
   await expect(table.getByRole('columnheader')).toHaveCount(32)
