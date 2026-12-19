@@ -38,10 +38,8 @@ export function parseFloExport(json: string): NewPeriod[] {
       }
       try {
         for (const value of [rawStart, rawEnd]) {
-          if (
-            !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(value) ||
-            (value.length > 10 && Number.isNaN(Date.parse(value)))
-          ) {
+          // Real Flo exports write "2021-02-21 00:00:00.0" (space, no zone); keep only the civil date.
+          if (!/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?$/.test(value)) {
             throw new InvalidFloExportError('Flo cycle dates must be ISO dates.')
           }
         }

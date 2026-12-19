@@ -17,6 +17,21 @@ describe('Flo JSON import', () => {
     ])
   })
 
+  it('reads the space-separated timestamps of real Flo exports', () => {
+    const exportJson = JSON.stringify({
+      operationalData: {
+        cycles: [
+          { period_start_date: '2026-03-10 01:00:00.0', period_end_date: '2026-03-14 01:00:00.0' },
+          { period_start_date: '2021-02-21 00:00:00.0', period_end_date: '2021-02-25 00:00:00.0' },
+        ],
+      },
+    })
+    expect(parseFloExport(exportJson)).toEqual([
+      { startDate: '2021-02-21', endDate: '2021-02-25' },
+      { startDate: '2026-03-10', endDate: '2026-03-14' },
+    ])
+  })
+
   it.each([
     '{}',
     '{bad',
